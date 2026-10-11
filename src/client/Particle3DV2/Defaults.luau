@@ -1,6 +1,7 @@
 --!strict
 
--- Turns user-facing props into the flat Spec workers consume. Runs on the main thread only.
+-- Turns user-facing props into the flat Spec workers consume. Runs on the main thread (workers only
+-- read EMITTER_FIELDS).
 
 const Config = require("./Config")
 const Types = require("./Types")
@@ -12,6 +13,23 @@ type ParticleProps = Types.ParticleProps
 const Defaults = {}
 
 const ORIENTATIONS = { Template = 1, Random = 1, Velocity = 2, Spin = 3 }
+
+-- The Spec fields applyEmitter writes: the only ones Emitter:Update can change, so the only ones
+-- an "Update" message carries.
+Defaults.EMITTER_FIELDS = table.freeze({
+	"Origin",
+	"Adornee",
+	"AdorneeIsAttachment",
+	"DirectionRotation",
+	"CosSpread",
+	"SpeedMin",
+	"SpeedMax",
+	"SpawnRadius",
+	"Rate",
+	"Enabled",
+	"CullDistance",
+	"SkipWhenFar",
+})
 
 --[[
 	Returns value, or default when value is nil (so an explicit false is kept).
@@ -187,6 +205,20 @@ function Defaults.applyEmitter(spec: Spec, props: EmitterProps)
 end
 
 --[[
+	Copies the emitter fields out of a spec (the payload of an "Update" message).
+
+	@param spec Spec
+	@return { [string]: any }
+--]]
+function Defaults.emitterFields(spec: Spec): { [string]: any }
+	local fields = {}
+	for _, key in Defaults.EMITTER_FIELDS do
+		fields[key] = (spec :: any)[key]
+	end
+	return fields
+end
+
+--[[
 	Builds the full worker spec and the prepared template from user props.
 
 	@param template BasePart
@@ -307,6 +339,8 @@ function Defaults.build(
 		SizeLUT = sizeLUT,
 		ColorLUT = colorLUT,
 		TransparencyLUT = transparencyLUT,
+
+		ParkOnDeath = bool(particleProps.ParkOnDeath, true),
 	}
 
 	Defaults.applyEmitter(spec, emitterProps)

@@ -20,6 +20,7 @@ const Collision = require("../Sim/Collision")
 const Probe = require("../Sim/Probe")
 const Output = require("../Render/Output")
 const Tuning = require("../Sim/Tuning")
+const EMITTER_FIELDS = require("../Defaults").EMITTER_FIELDS
 
 type Store = Store.Store
 
@@ -68,17 +69,35 @@ local connection: RBXScriptConnection? = nil
 local wake: () -> ()
 
 actor:BindToMessage("Register", function(id: number, spec: any)
-	local s = Store.new(id, spec, workerCount, container, ignore)
+	debug.profilebegin("Particle3D.Register")
+	local s = Store.new(id, spec, index, workerCount, container, ignore)
 	stores[id] = s
 	table.insert(list, s)
 	wake()
+	debug.profileend()
 end)
 
-actor:BindToMessage("Update", function(id: number, spec: any)
+-- Carries only the emitter fields (Defaults.EMITTER_FIELDS); an absent key means nil.
+actor:BindToMessage("Update", function(id: number, fields: { [string]: any })
 	local s = stores[id]
 	if s then
-		Store.apply(s, spec, workerCount)
+		local spec = s.spec :: any
+		for _, key in EMITTER_FIELDS do
+			spec[key] = fields[key]
+		end
+		Store.apply(s, s.spec, workerCount)
 		wake()
+	end
+end)
+
+-- Coalesced per-frame origin changes: { id, origin, id, origin, ... }.
+actor:BindToMessage("Move", function(packed: { any })
+	for k = 1, #packed, 2 do
+		local s = stores[packed[k]]
+		if s then
+			s.spec.Origin = packed[k + 1]
+			s.origin = packed[k + 1]
+		end
 	end
 end)
 
@@ -93,7 +112,9 @@ actor:BindToMessage("Unregister", function(id: number)
 		list[at] = list[#list]
 		list[#list] = nil
 	end
+	debug.profilebegin("Particle3D.Unregister")
 	Store.destroy(s)
+	debug.profileend()
 end)
 
 actor:BindToMessage("Emit", function(packed: { number })
@@ -152,7 +173,9 @@ local function onFrame(dt: number)
 	debug.profilebegin("Particle3D.Simulate")
 	local simStart = os.clock()
 
+	debug.profilebegin("Particle3D.View")
 	View.update(view)
+	debug.profileend()
 	Output.reset(out)
 	Collision.casts = 0
 	Step.visible = 0
@@ -163,8 +186,10 @@ local function onFrame(dt: number)
 	local now = os.clock()
 	local alive, grow, trim, awake = 0, false, false, false
 	for _, s in list do
+		debug.profilebegin(s.profileLabel)
 		Step.run(s, view, out, dt, frame, rng)
 		Store.updateTrim(s, now)
+		debug.profileend()
 		alive += s.n
 		grow = grow or s.growWanted > 0
 		trim = trim or s.trimWanted > 0
@@ -186,6 +211,7 @@ local function onFrame(dt: number)
 	local simMs = (os.clock() - simStart) * 1000
 	debug.profileend()
 
+	debug.profilebegin("Particle3D.Stats")
 	if frame % STATS_INTERVAL == 0 then
 		stats[keys.Alive] = alive
 		stats[keys.Visible] = Step.visible
@@ -197,6 +223,7 @@ local function onFrame(dt: number)
 	if Probe.enabled then
 		Probe.publish(debugTable, index)
 	end
+	debug.profileend()
 
 	if not (grow or trim or Output.hasWork(out)) then
 		lastFlushMs = 0
@@ -212,10 +239,14 @@ local function onFrame(dt: number)
 	if grow or trim then
 		for _, s in list do
 			if s.growWanted > 0 then
+				debug.profilebegin("Particle3D.Grow")
 				Store.grow(s)
+				debug.profileend()
 			end
 			if s.trimWanted > 0 then
+				debug.profilebegin("Particle3D.Trim")
 				Store.trim(s)
+				debug.profileend()
 			end
 		end
 	end

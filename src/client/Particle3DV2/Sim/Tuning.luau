@@ -6,8 +6,8 @@
 
 return {
 	-- Multiplies LOD_FULL_RATE / LOD_HALF_RATE. >1 drops more particles to 1/2 and 1/4 rate writes.
-	LodScale = 4,
+	LodScale = 0.2,
 	-- Skip a CFrame write while the particle has moved less than this many pixels on screen since
 	-- its last write (movement accumulates, so it can't drift). 0 disables the check.
-	MinScreenMovement = 4,
+	MinScreenMovement = 12.0,
 }

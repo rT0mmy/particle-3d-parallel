@@ -72,6 +72,8 @@ local nextId = 0
 const pendingEmit: { [number]: number } = {}
 local emitDirty = false
 local emitCursor = 0
+const pendingMove: { [number]: CFrame } = {}
+local moveDirty = false
 
 local userIgnore: { Instance } = {}
 const tuning: { LodScale: number, MinScreenMovement: number } = table.clone(require("@self/Sim/Tuning"))
@@ -118,8 +120,26 @@ local function pushIgnoreList()
 end
 
 --[[
+	Sends this frame's coalesced emitter moves (latest origin per emitter) as one packet.
+--]]
+local function flushMoves()
+	if not moveDirty then
+		return
+	end
+	moveDirty = false
+
+	local packet: { any } = {}
+	for id, origin in pendingMove do
+		packet[#packet + 1] = id
+		packet[#packet + 1] = origin
+	end
+	table.clear(pendingMove)
+	broadcast("Move", packet)
+end
+
+--[[
 	Sends this frame's batched Emit() requests. Each burst is split evenly across workers; the
-	remainder rotates so single-particle emits still spread over the pool. Runs on Heartbeat.
+	remainder rotates so single-particle emits still spread over the pool.
 --]]
 local function flushEmits()
 	if not emitDirty then
@@ -217,13 +237,19 @@ local function start()
 		post(w, "Init", w, workerCount, workerContainer, math.random(1, 2 ^ 30))
 	end
 
-	RunService.Heartbeat:Connect(flushEmits)
+	-- Moves first, so a burst queued after a move in the same frame spawns at the new origin.
+	RunService.Heartbeat:Connect(function()
+		debug.profilebegin("Particle3D.SendMessages")
+		flushMoves()
+		flushEmits()
+		debug.profileend()
+	end)
 
-	local player = Players.LocalPlayer
-	if player then
-		player.CharacterAdded:Connect(pushIgnoreList)
-	end
-	pushIgnoreList()
+	-- local player = Players.LocalPlayer
+	-- if player then
+	-- 	player.CharacterAdded:Connect(pushIgnoreList)
+	-- end
+	-- pushIgnoreList()
 	broadcast("SetTuning", tuning)
 end
 
@@ -254,6 +280,7 @@ end
 --]]
 function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particleProps: ParticleProps?): Emitter
 	start()
+	debug.profilebegin("Particle3D.NewEmitter")
 
 	local props = table.clone(emitterProps or {})
 	local spec, prepared = Defaults.build(template, props, particleProps or {}, workspace.Gravity)
@@ -270,6 +297,7 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 
 	emitters[nextId] = self
 	broadcast("Register", nextId, spec)
+	debug.profileend()
 	return self
 end
 
@@ -280,9 +308,9 @@ end
 --]]
 function Particle3D.SetCollisionIgnoreList(instances: { Instance })
 	userIgnore = table.clone(instances)
-	if started then
-		pushIgnoreList()
-	end
+	-- if started then
+	-- 	pushIgnoreList()
+	-- end
 end
 
 --[[
@@ -398,8 +426,26 @@ function Emitter.Update(self: Emitter, props: EmitterProps)
 	elseif changed.CFrame ~= nil and changed.Position == nil then
 		self._props.Position = nil
 	end
-	Defaults.applyEmitter(self._spec, self._props)
-	broadcast("Update", self.Id, self._spec)
+
+	local onlyMove = true
+	for key in changed do
+		if key ~= "Position" and key ~= "CFrame" then
+			onlyMove = false
+			break
+		end
+	end
+
+	if onlyMove then
+		-- Fast path for emitters moved every frame: coalesced, sent once per frame on Heartbeat.
+		local origin = self._props.CFrame or CFrame.new(self._props.Position or Vector3.zero)
+		self._spec.Origin = origin
+		pendingMove[self.Id] = origin
+		moveDirty = true
+	else
+		Defaults.applyEmitter(self._spec, self._props)
+		pendingMove[self.Id] = nil -- the fields below carry the origin too
+		broadcast("Update", self.Id, Defaults.emitterFields(self._spec))
+	end
 end
 
 --[[
@@ -464,6 +510,7 @@ function Emitter.Destroy(self: Emitter)
 	self._destroyed = true
 	emitters[self.Id] = nil
 	pendingEmit[self.Id] = nil
+	pendingMove[self.Id] = nil
 	broadcast("Unregister", self.Id)
 
 	-- Workers may still clone from the template until they handle Unregister.

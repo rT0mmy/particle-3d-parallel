@@ -316,10 +316,12 @@ local function init()
 		if not active then
 			return
 		end
+		debug.profilebegin("Particle3D.DebugDraw")
 		if state.emitters:get() then
 			drawEmitters()
 		end
 		drawProbes()
+		debug.profileend()
 	end)
 end
 

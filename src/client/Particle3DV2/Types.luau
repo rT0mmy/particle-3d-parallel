@@ -69,10 +69,19 @@ export type ParticleProps = {
 	Transparency: number?,
 	CastShadow: boolean?,
 
-	-- Over-lifetime visuals. Opt-in: emitters without them pay nothing.
+	-- Over-lifetime visuals. Opt-in: emitters without them pay nothing. Written only for visible
+	-- particles, at most once per LUT step (coarser steps when small on screen). SizeOverLife is much
+	-- costlier per write than Color/Transparency: each write resizes the part's geometry.
 	SizeOverLife: NumberSequence?, -- multiplier of the template size
 	ColorOverLife: ColorSequence?,
 	TransparencyOverLife: NumberSequence?,
+
+	-- Death. By default a particle that dies on screen has its part moved out of sight (one extra
+	-- write) unless a new particle reuses it that frame. false leaves dead parts where they died
+	-- until reused: no park writes, but only correct if particles are invisible at the end of their
+	-- life (e.g. TransparencyOverLife ending at 1, SizeOverLife ending at 0) or a frozen leftover
+	-- is acceptable.
+	ParkOnDeath: boolean?,
 }
 
 -- Internal: flat, normalized description sent to every worker --
@@ -121,6 +130,8 @@ export type Spec = {
 	SizeLUT: { Vector3 }?,
 	ColorLUT: { Color3 }?,
 	TransparencyLUT: { number }?,
+
+	ParkOnDeath: boolean,
 }
 
 return nil

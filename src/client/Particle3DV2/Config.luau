@@ -7,7 +7,7 @@ return table.freeze({
 	-- PARALLEL --
 
 	-- Size of the global worker pool. Every emitter's particles are spread across all workers.
-	WORKER_COUNT = 8,
+	WORKER_COUNT = 16,
 
 	-- CONTAINER --
 
@@ -16,7 +16,6 @@ return table.freeze({
 	-- keeping particle parts out of the Workspace world. Measured (2026-10-10, ~14k particles):
 	-- ~3.8x cheaper main-thread flush per write and ~1.7x cheaper raycasts than "Folder".
 	CONTAINER_CLASS = "WorldModel" :: "Folder" | "WorldModel",
-
 	-- POOLING --
 
 	-- Max part clones (or trims) a single worker performs per frame; growth/trimming is amortized.
@@ -44,6 +43,11 @@ return table.freeze({
 	-- Off-screen particles run dynamic collision checks every N frames (power of two).
 	HIDDEN_CHECK_INTERVAL = 4,
 
+	-- Off-screen particles re-test visibility (and advance motion/collision) every N frames (power of
+	-- two, <= HIDDEN_CHECK_INTERVAL), staggered by slot. Particles spawned this frame are always tested.
+	-- Higher is cheaper but lets particles entering the view appear up to N - 1 frames late.
+	HIDDEN_VISIBILITY_INTERVAL = 2,
+
 	-- COLLISION --
 
 	-- Static mode casts the trajectory ahead in straight chords. A chord's duration is chosen so
@@ -67,6 +71,13 @@ return table.freeze({
 	-- Sequences are baked into lookup tables of this many steps. A property is only written when a
 	-- particle crosses into a new step, so this is also the max writes per property per lifetime.
 	OVERLIFE_RESOLUTION = 32,
+
+	-- PROFILING --
+
+	-- Microprofiler labels are always emitted per stage (Particle3D.*). This adds per-particle labels
+	-- around collision and every raycast: precise attribution, but the labels' own overhead inflates
+	-- the simulate time, so leave it off except while investigating collision cost.
+	PROFILE_DETAIL = false,
 
 	-- STATS --
 

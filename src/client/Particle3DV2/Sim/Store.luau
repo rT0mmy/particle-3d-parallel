@@ -11,9 +11,12 @@ type Spec = Types.Spec
 
 const INF = math.huge
 const TAU = math.pi * 2
+const HIDDEN = 0
+const STALE = 3
 
 export type Store = {
 	id: number,
+	profileLabel: string, -- microprofiler label for this emitter's per-frame step
 	spec: Spec,
 	container: Instance,
 	params: RaycastParams,
@@ -22,8 +25,10 @@ export type Store = {
 	cap: number,
 	n: number,
 	total: number, -- parts cloned so far (<= cap)
-	free: { BasePart },
+	free: { BasePart }, -- parked parts
 	freeN: number,
+	stale: { BasePart }, -- parts of particles that died this frame while shown; Step parks the unused ones
+	staleN: number,
 	chunks: { Folder },
 	growWanted: number,
 	idleSince: number, -- os.clock() when the store last became empty (-1 while busy)
@@ -40,9 +45,12 @@ export type Store = {
 	accel: Vector3,
 	halfAccel: Vector3,
 	drag: number,
+	invDrag: number,
 	terminal: Vector3,
 	collide: boolean,
 	dynamic: boolean,
+	spin: boolean,
+	hasLUT: boolean,
 
 	-- Particle columns --
 	part: { BasePart },
@@ -56,7 +64,7 @@ export type Store = {
 	spinRate: { number },
 	clearT: { number }, -- static: trajectory verified free up to this time
 	hitT: { number }, -- static: predicted impact time (INF = none known)
-	hitPos: { Vector3 },
+	hitPos: { Vector3 }, -- static: particle centre at the predicted impact (SurfaceOffset off the surface)
 	hitNormal: { Vector3 },
 	checkT: { number }, -- dynamic: last swept check time
 	checkPos: { Vector3 }, -- dynamic: position at checkT
@@ -64,12 +72,19 @@ export type Store = {
 	restPos: { Vector3 },
 	restInst: { BasePart | false }, -- dynamic: part a resting particle rides on
 	restLocal: { CFrame }, -- dynamic: particle CFrame in restInst space
-	shown: { boolean }, -- part currently holds a real (non-parked) CFrame
+	shown: { number }, -- HIDDEN / SHOWN / OUT / STALE, see below
 	lut: { number }, -- over-lifetime LUT step currently applied to the part (0 = none)
+	lutRate: { number }, -- LUT steps per second of age (LUTSize - 1) / life
 	written: { Vector3 }, -- position of the last CFrame write (screen-movement threshold)
 }
 
-const Store = {}
+const Store = {
+	-- Part states (shown column). Anything but HIDDEN holds a real, non-parked CFrame.
+	HIDDEN = 0, -- parked
+	SHOWN = 1, -- in view, CFrame kept current
+	OUT = 2, -- out of view, CFrame frozen at written[i] (which is itself out of view)
+	STALE = 3, -- reused part still at the previous particle's CFrame; must be written or parked
+}
 
 --[[
 	Creates the raycast params for a store (exclude list, respects CanCollide, ignores water).
@@ -106,9 +121,12 @@ function Store.apply(s: Store, spec: Spec, workerCount: number)
 	s.accel = accel
 	s.halfAccel = accel * 0.5
 	s.drag = spec.Drag
+	s.invDrag = if spec.Drag > 0 then 1 / spec.Drag else 0
 	s.terminal = if spec.Drag > 0 then accel / spec.Drag else Vector3.zero
 	s.collide = spec.CanCollide
 	s.dynamic = spec.CanCollide and spec.CollideWithMovingParts
+	s.spin = spec.Orientation == 3
+	s.hasLUT = spec.SizeLUT ~= nil or spec.ColorLUT ~= nil or spec.TransparencyLUT ~= nil
 
 	if spec.CollisionGroup then
 		s.params.CollisionGroup = spec.CollisionGroup
@@ -120,17 +138,26 @@ end
 
 	@param id number
 	@param spec Spec
+	@param workerIndex number
 	@param workerCount number
 	@param container Instance
 	@param ignore { Instance }
 	@return Store
 --]]
-function Store.new(id: number, spec: Spec, workerCount: number, container: Instance, ignore: { Instance }): Store
+function Store.new(
+	id: number,
+	spec: Spec,
+	workerIndex: number,
+	workerCount: number,
+	container: Instance,
+	ignore: { Instance }
+): Store
 	local cap = math.max(1, math.ceil(spec.MaxParticles / workerCount))
 	local zero = Vector3.zero
 
 	local s: Store = {
 		id = id,
+		profileLabel = `Particle3D.Emitter{id} ({spec.Template.Name})`,
 		spec = spec,
 		container = container,
 		params = makeParams(spec, ignore),
@@ -140,13 +167,17 @@ function Store.new(id: number, spec: Spec, workerCount: number, container: Insta
 		total = 0,
 		free = table.create(cap),
 		freeN = 0,
+		stale = table.create(cap),
+		staleN = 0,
 		chunks = {},
 		growWanted = if spec.Prewarm then cap else 0,
 		idleSince = -1,
 		trimWanted = 0,
 
 		pending = 0,
-		rateAcc = 0,
+		-- Each worker emits Rate / workerCount. Staggering their accumulator phases spaces the
+		-- combined emission evenly at 1 / Rate instead of all workers firing on the same frame.
+		rateAcc = (workerIndex - 1) / workerCount,
 		ratePerWorker = 0,
 		clock = 0,
 		origin = spec.Origin,
@@ -154,9 +185,12 @@ function Store.new(id: number, spec: Spec, workerCount: number, container: Insta
 		accel = zero,
 		halfAccel = zero,
 		drag = 0,
+		invDrag = 0,
 		terminal = zero,
 		collide = false,
 		dynamic = false,
+		spin = false,
+		hasLUT = false,
 
 		part = table.create(cap),
 		born = table.create(cap, 0),
@@ -177,8 +211,9 @@ function Store.new(id: number, spec: Spec, workerCount: number, container: Insta
 		restPos = table.create(cap, zero),
 		restInst = table.create(cap, false) :: any,
 		restLocal = table.create(cap, CFrame.identity),
-		shown = table.create(cap, false),
+		shown = table.create(cap, 0),
 		lut = table.create(cap, 0),
+		lutRate = table.create(cap, 0),
 		written = table.create(cap, zero),
 	}
 
@@ -198,7 +233,8 @@ end
 
 --[[
 	Spawns up to count particles. Parallel-safe (touches only Luau tables). window spreads birth
-	times over the past frame so rate emission doesn't band.
+	times over the past frame so rate emission doesn't band. Stale parts (died this frame) are
+	reused first, so their next CFrame write replaces the park write they would have needed.
 
 	@param s Store
 	@param count number
@@ -208,7 +244,7 @@ end
 	@return number -- particles that could not be spawned for lack of pooled parts
 --]]
 function Store.spawn(s: Store, count: number, T: number, window: number, rng: Random): number
-	local k = math.min(count, s.freeN)
+	local k = math.min(count, s.freeN + s.staleN)
 	if k <= 0 then
 		return count
 	end
@@ -224,20 +260,31 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 	local spawnRadius = spec.SpawnRadius
 	local initialVelocity = spec.InitialVelocity
 	local randomRotation = spec.RandomRotation
-	local spin = spec.Orientation == 3
+	local spin = s.spin
+	local hasLUT = s.hasLUT
+	local lutSteps = spec.LUTSize - 1
 	local spinMin, spinSpan = spec.SpinMin, spec.SpinMax - spec.SpinMin
 	local templateRotation = spec.TemplateRotation
 
 	local free, freeN, n = s.free, s.freeN, s.n
+	local stale, staleN = s.stale, s.staleN
 	local part, born, life, p0, v0, t0 = s.part, s.born, s.life, s.p0, s.v0, s.t0
 	local rot, spinAxis, spinRate = s.rot, s.spinAxis, s.spinRate
 	local clearT, hitT, checkT, checkPos = s.clearT, s.hitT, s.checkT, s.checkPos
-	local resting, restInst, shown, lut = s.resting, s.restInst, s.shown, s.lut
+	local resting, restInst, shown, lut, lutRate = s.resting, s.restInst, s.shown, s.lut, s.lutRate
 
 	for _ = 1, k do
 		n += 1
-		part[n] = free[freeN]
-		freeN -= 1
+		if staleN > 0 then
+			part[n] = stale[staleN]
+			stale[staleN] = nil
+			staleN -= 1
+			shown[n] = STALE
+		else
+			part[n] = free[freeN]
+			freeN -= 1
+			shown[n] = HIDDEN
+		end
 
 		local birth = if window > 0 then T - rng:NextNumber() * window else T
 
@@ -254,8 +301,9 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 			position += rng:NextUnitVector() * (spawnRadius * rng:NextNumber() ^ (1 / 3))
 		end
 
+		local lifespan = lifeMin + lifeSpan * rng:NextNumber()
 		born[n] = birth
-		life[n] = lifeMin + lifeSpan * rng:NextNumber()
+		life[n] = lifespan
 		p0[n] = position
 		v0[n] = direction * (speedMin + speedSpan * rng:NextNumber()) + initialVelocity
 		t0[n] = birth
@@ -265,8 +313,10 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 		checkPos[n] = position
 		resting[n] = false
 		restInst[n] = false
-		shown[n] = false
 		lut[n] = 0
+		if hasLUT then
+			lutRate[n] = lutSteps / lifespan
+		end
 
 		if randomRotation then
 			-- Uniform random quaternion (Shoemake).
@@ -285,44 +335,70 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 
 	s.n = n
 	s.freeN = freeN
+	s.staleN = staleN
 	return count - k
 end
 
 --[[
-	Swap-removes particle i. The caller parks the part if it was shown.
+	Swap-removes particle i. A shown part goes on the stale stack (reused or parked by Step this
+	frame), a parked one straight back to the free stack. With ParkOnDeath = false every part goes
+	straight back unparked: a reuse that stays hidden leaves it where it died. Columns the store's
+	mode never reads are not copied.
 
 	@param s Store
 	@param i number
 --]]
 function Store.kill(s: Store, i: number)
 	local n = s.n
-	local freeN = s.freeN + 1
-	s.free[freeN] = s.part[i]
-	s.freeN = freeN
+	local part, shown = s.part, s.shown
+
+	if shown[i] ~= HIDDEN and s.spec.ParkOnDeath then
+		local staleN = s.staleN + 1
+		s.stale[staleN] = part[i]
+		s.staleN = staleN
+	else
+		local freeN = s.freeN + 1
+		s.free[freeN] = part[i]
+		s.freeN = freeN
+	end
 
 	if i ~= n then
-		s.part[i] = s.part[n]
+		part[i] = part[n]
+		shown[i] = shown[n]
 		s.born[i] = s.born[n]
 		s.life[i] = s.life[n]
 		s.p0[i] = s.p0[n]
 		s.v0[i] = s.v0[n]
 		s.t0[i] = s.t0[n]
 		s.rot[i] = s.rot[n]
-		s.spinAxis[i] = s.spinAxis[n]
-		s.spinRate[i] = s.spinRate[n]
-		s.clearT[i] = s.clearT[n]
-		s.hitT[i] = s.hitT[n]
-		s.hitPos[i] = s.hitPos[n]
-		s.hitNormal[i] = s.hitNormal[n]
-		s.checkT[i] = s.checkT[n]
-		s.checkPos[i] = s.checkPos[n]
-		s.resting[i] = s.resting[n]
-		s.restPos[i] = s.restPos[n]
-		s.restInst[i] = s.restInst[n]
-		s.restLocal[i] = s.restLocal[n]
-		s.shown[i] = s.shown[n]
-		s.lut[i] = s.lut[n]
 		s.written[i] = s.written[n]
+
+		if s.hasLUT then
+			s.lut[i] = s.lut[n]
+			s.lutRate[i] = s.lutRate[n]
+		end
+		if s.spin then
+			s.spinAxis[i] = s.spinAxis[n]
+			s.spinRate[i] = s.spinRate[n]
+		end
+		if s.collide then
+			local resting, restPos, hitNormal = s.resting, s.restPos, s.hitNormal
+			resting[i] = resting[n]
+			restPos[i] = restPos[n]
+			hitNormal[i] = hitNormal[n]
+			if s.dynamic then
+				local checkT, checkPos, restInst, restLocal = s.checkT, s.checkPos, s.restInst, s.restLocal
+				checkT[i] = checkT[n]
+				checkPos[i] = checkPos[n]
+				restInst[i] = restInst[n]
+				restLocal[i] = restLocal[n]
+			else
+				local clearT, hitT, hitPos = s.clearT, s.hitT, s.hitPos
+				clearT[i] = clearT[n]
+				hitT[i] = hitT[n]
+				hitPos[i] = hitPos[n]
+			end
+		end
 	end
 
 	s.restInst[n] = false
@@ -426,9 +502,11 @@ function Store.destroy(s: Store)
 	end
 	table.clear(s.chunks)
 	table.clear(s.free)
+	table.clear(s.stale)
 	table.clear(s.part)
 	s.n = 0
 	s.freeN = 0
+	s.staleN = 0
 	s.total = 0
 	s.growWanted = 0
 end

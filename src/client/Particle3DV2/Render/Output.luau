@@ -89,22 +89,36 @@ function Output.flush(o: Output)
 	o.flushedN = n
 
 	if n > 0 then
+		debug.profilebegin("Particle3D.BulkMoveTo")
 		o.mover:BulkMoveTo(parts, cframes, MOVE_MODE)
+		debug.profileend()
 	end
 
-	local sizeParts, sizeValues = o.sizeParts, o.sizeValues
-	for k = 1, o.sizeN do
-		sizeParts[k].Size = sizeValues[k]
+	if o.sizeN > 0 then
+		debug.profilebegin("Particle3D.WriteSize")
+		local sizeParts, sizeValues = o.sizeParts, o.sizeValues
+		for k = 1, o.sizeN do
+			sizeParts[k].Size = sizeValues[k]
+		end
+		debug.profileend()
 	end
 
-	local colorParts, colorValues = o.colorParts, o.colorValues
-	for k = 1, o.colorN do
-		colorParts[k].Color = colorValues[k]
+	if o.colorN > 0 then
+		debug.profilebegin("Particle3D.WriteColor")
+		local colorParts, colorValues = o.colorParts, o.colorValues
+		for k = 1, o.colorN do
+			colorParts[k].Color = colorValues[k]
+		end
+		debug.profileend()
 	end
 
-	local transparencyParts, transparencyValues = o.transparencyParts, o.transparencyValues
-	for k = 1, o.transparencyN do
-		transparencyParts[k].Transparency = transparencyValues[k]
+	if o.transparencyN > 0 then
+		debug.profilebegin("Particle3D.WriteTransparency")
+		local transparencyParts, transparencyValues = o.transparencyParts, o.transparencyValues
+		for k = 1, o.transparencyN do
+			transparencyParts[k].Transparency = transparencyValues[k]
+		end
+		debug.profileend()
 	end
 end
 
