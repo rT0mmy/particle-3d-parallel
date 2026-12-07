@@ -88,5 +88,5 @@ return table.freeze({
 
 	-- STATS --
 
-	STATS_TABLE = "Particle3DV2Stats",
+	STATS_TABLE = "Particle3DStats",
 })

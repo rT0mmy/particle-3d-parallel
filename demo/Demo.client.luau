@@ -1,17 +1,14 @@
 --!strict
 
--- Particle3D v2 demo, mirroring the v1 init.client.luau: every emitter placed in
--- workspace.Particle3DEmitters uses its "Particle" child as the template and bursts every second.
--- F3 toggles the debug panel / gizmos. A performance line is printed every few seconds.
+-- Particle3D demo: every part placed in workspace.Particle3DEmitters becomes an emitter that uses
+-- its "Particle" child as the template. F3 toggles the debug panel / gizmos.
+-- Uncomment the performance report at the bottom to print averaged stats every few seconds.
 
--- if true then
--- 	return
--- end
-
+const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const RunService = game:GetService("RunService")
 const UserInputService = game:GetService("UserInputService")
 
-const Particle3D = require("./Particle3DV2")
+const Particle3D = require(ReplicatedStorage:WaitForChild("Particle3D"))
 
 const emitterFolder = workspace:WaitForChild("Particle3DEmitters")
 
@@ -26,7 +23,6 @@ for _, v in emitterFolder:GetChildren() do
 			MaxParticles = 4096,
 			Position = (v :: BasePart).Position,
 			SkipWhenFar = true,
-			-- v1 added a random [-20, 20] velocity per axis; a full-sphere spread is the closest match.
 			SpreadAngle = 180,
 			Speed = NumberRange.new(0, 20),
 			Rate = 64
@@ -122,4 +118,4 @@ end)
 -- 	samples, frameSum, worstFrame, windowStart = 0, 0, 0, now
 -- end)
 
---print(`[Particle3D v2 demo] {#emitterFolder:GetChildren()} emitter(s) from workspace.Particle3DEmitters - press F3 for the debug panel`)
+--print(`[Particle3D demo] {#emitterFolder:GetChildren()} emitter(s) from workspace.Particle3DEmitters - press F3 for the debug panel`)

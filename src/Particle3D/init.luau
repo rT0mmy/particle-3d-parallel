@@ -1,9 +1,9 @@
 --!strict
 
 --[[
-	Particle3D v2 — parallel 3D part particles.
+	Particle3D — parallel 3D part particles.
 
-	local Particle3D = require("path/to/Particle3DV2")
+	local Particle3D = require(ReplicatedStorage.Particle3D)
 
 	local emitter = Particle3D.new(templatePart, {
 		Position = Vector3.new(0, 10, 0),   -- or CFrame / Adornee (BasePart | Attachment)
@@ -24,7 +24,7 @@
 	Particle3D.Configure({ WorkerCount = 8 })   -- before the first emitter
 	Particle3D.SetCollisionIgnoreList({ ... })  -- local character is always ignored
 	Particle3D.GetStats()
-	Particle3D.EnableDebug()                    -- Iris panel + ImGizmo overlays (Packages required)
+	Particle3D.EnableDebug()                    -- Iris panel + ImGizmo overlays (see README)
 ]]
 
 const Players = game:GetService("Players")
@@ -256,7 +256,7 @@ local function start()
 	started = true
 
 	container = Instance.new("Folder")
-	container.Name = "Particle3DV2"
+	container.Name = "Particle3D"
 	container.Parent = workspace
 
 	templates = Instance.new("Folder")
@@ -442,13 +442,15 @@ Particle3D._internal = {
 local debugModule: any = nil
 --[[
 	Opens the Iris debug panel and ImGizmo overlays. Loads the Debug module (and the packages)
-	on first use only.
+	on first use only. Without packages, Iris and ImGizmo are looked up in ReplicatedStorage.Packages.
+
+	@param packages { Iris: ModuleScript?, ImGizmo: ModuleScript? }?
 --]]
-function Particle3D.EnableDebug()
+function Particle3D.EnableDebug(packages: { Iris: ModuleScript?, ImGizmo: ModuleScript? }?)
 	if not debugModule then
 		debugModule = require("@self/Debug") :: any
 	end
-	debugModule.Enable(Particle3D)
+	debugModule.Enable(Particle3D, packages)
 end
 
 --[[

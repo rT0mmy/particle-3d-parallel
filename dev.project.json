@@ -1,0 +1,21 @@
+{
+  "name": "particle-3d-dev",
+  "tree": {
+    "$className": "DataModel",
+    "ReplicatedStorage": {
+      "Particle3D": {
+        "$path": "default.project.json"
+      },
+      "Packages": {
+        "$path": "Packages"
+      }
+    },
+    "StarterPlayer": {
+      "StarterPlayerScripts": {
+        "Particle3DDemo": {
+          "$path": "demo/Demo.client.luau"
+        }
+      }
+    }
+  }
+}

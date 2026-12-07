@@ -4,9 +4,33 @@ const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const RunService = game:GetService("RunService")
 const SharedTableRegistry = game:GetService("SharedTableRegistry")
 
-ReplicatedStorage:WaitForChild("Packages")
-const Iris: any = require(ReplicatedStorage.Packages.Iris)
-const Ceive: any = require(ReplicatedStorage.Packages.ImGizmo)
+-- Resolved on first Enable: passed in by the caller, or found in ReplicatedStorage.Packages.
+local Iris: any = nil
+local Ceive: any = nil
+
+export type Packages = { Iris: ModuleScript?, ImGizmo: ModuleScript? }
+
+--[[
+	Requires Iris and ImGizmo from the given modules, falling back to ReplicatedStorage.Packages.
+
+	@param packages Packages?
+--]]
+local function loadPackages(packages: Packages?)
+	local iris = packages and packages.Iris
+	local gizmo = packages and packages.ImGizmo
+	if not (iris and gizmo) then
+		local folder = ReplicatedStorage:FindFirstChild("Packages")
+		iris = iris or (folder and folder:FindFirstChild("Iris") :: ModuleScript?)
+		gizmo = gizmo or (folder and folder:FindFirstChild("ImGizmo") :: ModuleScript?)
+	end
+	assert(
+		iris and gizmo,
+		"[Particle3D]: EnableDebug needs Iris and ImGizmo: pass { Iris = module, ImGizmo = module } "
+			.. "or install them to ReplicatedStorage.Packages"
+	)
+	Iris = require(iris) :: any
+	Ceive = require(gizmo) :: any
+end
 
 const HISTORY = 120
 
@@ -324,10 +348,12 @@ end
 	Shows the panel and gizmos, initializing on first use.
 
 	@param particle3D any
+	@param packages Packages?
 --]]
-function Debug.Enable(particle3D: any)
+function Debug.Enable(particle3D: any, packages: Packages?)
 	api = particle3D
 	if not initialized then
+		loadPackages(packages)
 		init()
 	end
 	active = true
