@@ -22,6 +22,7 @@
 	emitter:Destroy()
 
 	Particle3D.Configure({ WorkerCount = 8 })   -- before the first emitter
+	Particle3D.Configure({ Profiler = { Begin = ..., End = ... } }) -- main-thread labels, any time
 	Particle3D.SetCollisionIgnoreList({ ... })  -- local character is always ignored
 	Particle3D.GetStats()
 	Particle3D.EnableDebug()                    -- Iris panel + ImGizmo overlays (see README)
@@ -36,6 +37,7 @@ const Types = require("@self/Types")
 const Defaults = require("@self/Defaults")
 
 export type EmitterProps = Types.EmitterProps
+export type Profiler = Types.Profiler
 export type ParticleProps = Types.ParticleProps
 type Spec = Types.Spec
 
@@ -62,6 +64,8 @@ export type Emitter = typeof(setmetatable({} :: EmitterData, Emitter))
 
 local started = false
 local workerCount = Config.WORKER_COUNT
+-- Brackets the main-thread work; the workers run in their own Actors and always use debug.profilebegin.
+const profiler: Profiler = { Begin = debug.profilebegin, End = debug.profileend }
 const workers: { Actor } = {}
 const ready: { boolean } = {}
 const workerLoad: { number } = {} -- particle capacity assigned to each worker
@@ -307,10 +311,10 @@ local function start()
 
 	-- Moves first, so a burst queued after a move in the same frame spawns at the new origin.
 	RunService.Heartbeat:Connect(function()
-		debug.profilebegin("Particle3D.SendMessages")
+		profiler.Begin("Particle3D.SendMessages")
 		flushMoves()
 		flushEmits()
-		debug.profileend()
+		profiler.End()
 	end)
 
 	local player = Players.LocalPlayer
@@ -326,14 +330,19 @@ end
 const Particle3D = {}
 
 --[[
-	Sets global options. Must be called before the first emitter is created.
+	Sets global options. WorkerCount must be set before the first emitter is created; Profiler can
+	change at any time.
 
-	@param options { WorkerCount: number? }
+	@param options { WorkerCount: number?, Profiler: Profiler? }
 --]]
-function Particle3D.Configure(options: { WorkerCount: number? })
-	assert(not started, "[Particle3D]: Configure must be called before the first emitter is created")
+function Particle3D.Configure(options: { WorkerCount: number?, Profiler: Profiler? })
 	if options.WorkerCount then
+		assert(not started, "[Particle3D]: WorkerCount must be set before the first emitter is created")
 		workerCount = math.max(1, math.floor(options.WorkerCount))
+	end
+	if options.Profiler then
+		profiler.Begin = options.Profiler.Begin
+		profiler.End = options.Profiler.End
 	end
 end
 
@@ -348,7 +357,7 @@ end
 --]]
 function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particleProps: ParticleProps?): Emitter
 	start()
-	debug.profilebegin("Particle3D.NewEmitter")
+	profiler.Begin("Particle3D.NewEmitter")
 
 	local props = table.clone(emitterProps or {})
 	local spec, prepared = Defaults.build(template, props, particleProps or {}, workspace.Gravity)
@@ -372,7 +381,7 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 	for slot, w in assigned do
 		post(w, "Register", nextId, spec, slot, #assigned)
 	end
-	debug.profileend()
+	profiler.End()
 	return self
 end
 
@@ -437,6 +446,7 @@ Particle3D._internal = {
 	workers = workers,
 	broadcast = broadcast,
 	config = Config,
+	profiler = profiler,
 }
 
 local debugModule: any = nil

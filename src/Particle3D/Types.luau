@@ -1,5 +1,11 @@
 --!strict
 
+-- A begin/end pair for main-thread profiling labels (defaults to debug.profilebegin/profileend)
+export type Profiler = {
+	Begin: (label: string) -> (),
+	End: () -> (),
+}
+
 export type Orientation = "Template" | "Random" | "Velocity" | "Spin"
 
 -- Public: emitter props (all optional) --

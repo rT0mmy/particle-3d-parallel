@@ -107,6 +107,7 @@ The template part is cloned once and prepared: anchored, non-collidable, non-que
 |---|---|
 | `Particle3D.new(template, emitterProps?, particleProps?)` | Creates an emitter from a `BasePart` template. |
 | `Particle3D.Configure({ WorkerCount })` | Sets the worker pool size. Call it **before** the first emitter is created. Default 16. |
+| `Particle3D.Configure({ Profiler })` | `{ Begin = fn(label), End = fn() }` brackets the main-thread work (`SendMessages`, `NewEmitter`, `DebugDraw`) instead of `debug.profilebegin`/`profileend`. Any time. The workers run in Actors and always label with `debug.profilebegin`; their totals are in `GetStats()` (`SimMs`, `FlushMs`). |
 | `Particle3D.SetCollisionIgnoreList(instances)` | Instances particles never collide with. The local character is always ignored. |
 | `Particle3D.SetTuning({ LodScale?, MinScreenMovement? })` | Runtime quality knobs; see [Tuning](#tuning). |
 | `Particle3D.GetTuning()` | Returns a copy of the current tuning values. |

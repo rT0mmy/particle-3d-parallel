@@ -46,6 +46,8 @@ const Debug = {}
 local initialized = false
 local active = false
 local api: any = nil
+-- Iris and ImGizmo are shared with the game, so Disable puts back the ImGizmo state Enable found.
+local gizmosWereEnabled = false
 
 const state: { [string]: any } = {}
 const emitterStates: { [number]: { enabled: any, rate: any, burst: any } } = {}
@@ -335,12 +337,13 @@ local function init()
 		if not active then
 			return
 		end
-		debug.profilebegin("Particle3D.DebugDraw")
+		local profiler = api._internal.profiler
+		profiler.Begin("Particle3D.DebugDraw")
 		if state.emitters:get() then
 			drawEmitters()
 		end
 		drawProbes()
-		debug.profileend()
+		profiler.End()
 	end)
 end
 
@@ -356,22 +359,26 @@ function Debug.Enable(particle3D: any, packages: Packages?)
 		loadPackages(packages)
 		init()
 	end
+	if not active then
+		gizmosWereEnabled = Ceive.Enabled ~= false
+		Ceive.SetEnabled(true)
+	end
 	active = true
-	Iris.Disabled = false
-	Ceive.SetEnabled(true)
 	lastProbeFlags = ""
 end
 
 --[[
-	Hides the panel and gizmos and turns worker capture off.
+	Hides the panel and gizmos and turns worker capture off. Iris itself is left running, and ImGizmo
+	is only switched off when Enable switched it on.
 --]]
 function Debug.Disable()
-	if not initialized then
+	if not (initialized and active) then
 		return
 	end
 	active = false
-	Iris.Disabled = true
-	Ceive.SetEnabled(false)
+	if not gizmosWereEnabled then
+		Ceive.SetEnabled(false)
+	end
 	lastProbeFlags = ""
 	api._internal.broadcast("SetDebug", {})
 end
