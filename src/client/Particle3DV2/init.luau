@@ -52,6 +52,9 @@ type EmitterData = {
 	_props: EmitterProps,
 	_template: BasePart,
 	_destroyed: boolean,
+	_workers: { number }, -- worker indices this emitter is split across (slot order)
+	_perWorker: number, -- particle capacity per worker, counted in workerLoad
+	_emitCursor: number, -- rotates burst remainders over _workers
 }
 export type Emitter = typeof(setmetatable({} :: EmitterData, Emitter))
 
@@ -61,6 +64,7 @@ local started = false
 local workerCount = Config.WORKER_COUNT
 const workers: { Actor } = {}
 const ready: { boolean } = {}
+const workerLoad: { number } = {} -- particle capacity assigned to each worker
 type Message = { n: number, [number]: any }
 const outbox: { { Message } } = {}
 
@@ -71,7 +75,6 @@ const emitters: { [number]: Emitter } = {}
 local nextId = 0
 const pendingEmit: { [number]: number } = {}
 local emitDirty = false
-local emitCursor = 0
 const pendingMove: { [number]: CFrame } = {}
 local moveDirty = false
 
@@ -120,7 +123,53 @@ local function pushIgnoreList()
 end
 
 --[[
-	Sends this frame's coalesced emitter moves (latest origin per emitter) as one packet.
+	Sends a message to every worker the emitter is split across.
+
+	@param emitter Emitter
+	@param topic string
+	@param ... any
+--]]
+local function postEmitter(emitter: Emitter, topic: string, ...: any)
+	for _, w in emitter._workers do
+		post(w, topic, ...)
+	end
+end
+
+--[[
+	Picks the least-loaded workers for a new emitter: ceil(MaxParticles / PARTICLES_PER_WORKER) of
+	them, at most the whole pool. Returns them in slot order and the capacity each one takes.
+
+	@param maxParticles number
+	@return ({ number }, number)
+--]]
+local function assignWorkers(maxParticles: number): ({ number }, number)
+	local count = #workers
+	local share = math.clamp(math.ceil(maxParticles / Config.PARTICLES_PER_WORKER), 1, count)
+	local perWorker = math.ceil(maxParticles / share)
+
+	local order = table.create(count)
+	for w = 1, count do
+		order[w] = w
+	end
+	table.sort(order, function(a, b)
+		if workerLoad[a] ~= workerLoad[b] then
+			return workerLoad[a] < workerLoad[b]
+		end
+		return a < b
+	end)
+
+	local chosen = table.create(share)
+	for k = 1, share do
+		local w = order[k]
+		chosen[k] = w
+		workerLoad[w] += perWorker
+	end
+	return chosen, perWorker
+end
+
+--[[
+	Sends this frame's coalesced emitter moves (latest origin per emitter), one packet per worker
+	holding only the emitters it simulates.
 --]]
 local function flushMoves()
 	if not moveDirty then
@@ -128,18 +177,31 @@ local function flushMoves()
 	end
 	moveDirty = false
 
-	local packet: { any } = {}
+	local packets: { [number]: { any } } = {}
 	for id, origin in pendingMove do
-		packet[#packet + 1] = id
-		packet[#packet + 1] = origin
+		local emitter = emitters[id]
+		if emitter then
+			for _, w in emitter._workers do
+				local packet = packets[w]
+				if not packet then
+					packet = {}
+					packets[w] = packet
+				end
+				packet[#packet + 1] = id
+				packet[#packet + 1] = origin
+			end
+		end
 	end
 	table.clear(pendingMove)
-	broadcast("Move", packet)
+
+	for w, packet in packets do
+		post(w, "Move", packet)
+	end
 end
 
 --[[
-	Sends this frame's batched Emit() requests. Each burst is split evenly across workers; the
-	remainder rotates so single-particle emits still spread over the pool.
+	Sends this frame's batched Emit() requests. Each burst is split evenly across the emitter's
+	workers; the remainder rotates so single-particle emits still spread over them.
 --]]
 local function flushEmits()
 	if not emitDirty then
@@ -147,34 +209,39 @@ local function flushEmits()
 	end
 	emitDirty = false
 
-	local count = #workers
-	local packets: { { number } } = table.create(count)
-	for w = 1, count do
-		packets[w] = {}
-	end
-
+	local packets: { [number]: { number } } = {}
 	for id, amount in pendingEmit do
+		local emitter = emitters[id]
+		if not emitter then
+			continue
+		end
+		local targets = emitter._workers
+		local count = #targets
+		local cursor = emitter._emitCursor
 		local base = amount // count
 		local remainder = amount - base * count
-		for w = 1, count do
+		for slot = 1, count do
 			local share = base
-			if (w - 1 - emitCursor) % count < remainder then
+			if (slot - 1 - cursor) % count < remainder then
 				share += 1
 			end
 			if share > 0 then
+				local w = targets[slot]
 				local packet = packets[w]
+				if not packet then
+					packet = {}
+					packets[w] = packet
+				end
 				packet[#packet + 1] = id
 				packet[#packet + 1] = share
 			end
 		end
-		emitCursor = (emitCursor + remainder) % count
+		emitter._emitCursor = (cursor + remainder) % count
 	end
 	table.clear(pendingEmit)
 
-	for w = 1, count do
-		if #packets[w] > 0 then
-			post(w, "Emit", packets[w])
-		end
+	for w, packet in packets do
+		post(w, "Emit", packet)
 	end
 end
 
@@ -201,6 +268,7 @@ local function start()
 		actor.Name = `Worker{w}`
 		workers[w] = actor
 		ready[w] = false
+		workerLoad[w] = 0
 		outbox[w] = {}
 
 		--[[
@@ -245,11 +313,11 @@ local function start()
 		debug.profileend()
 	end)
 
-	-- local player = Players.LocalPlayer
-	-- if player then
-	-- 	player.CharacterAdded:Connect(pushIgnoreList)
-	-- end
-	-- pushIgnoreList()
+	local player = Players.LocalPlayer
+	if player then
+		player.CharacterAdded:Connect(pushIgnoreList)
+	end
+	pushIgnoreList()
 	broadcast("SetTuning", tuning)
 end
 
@@ -286,6 +354,8 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 	local spec, prepared = Defaults.build(template, props, particleProps or {}, workspace.Gravity)
 	prepared.Parent = templates
 
+	local assigned, perWorker = assignWorkers(spec.MaxParticles)
+
 	nextId += 1
 	local self = setmetatable({
 		Id = nextId,
@@ -293,10 +363,15 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 		_props = props,
 		_template = prepared,
 		_destroyed = false,
+		_workers = assigned,
+		_perWorker = perWorker,
+		_emitCursor = 0,
 	}, Emitter)
 
 	emitters[nextId] = self
-	broadcast("Register", nextId, spec)
+	for slot, w in assigned do
+		post(w, "Register", nextId, spec, slot, #assigned)
+	end
 	debug.profileend()
 	return self
 end
@@ -308,9 +383,9 @@ end
 --]]
 function Particle3D.SetCollisionIgnoreList(instances: { Instance })
 	userIgnore = table.clone(instances)
-	-- if started then
-	-- 	pushIgnoreList()
-	-- end
+	if started then
+		pushIgnoreList()
+	end
 end
 
 --[[
@@ -444,7 +519,7 @@ function Emitter.Update(self: Emitter, props: EmitterProps)
 	else
 		Defaults.applyEmitter(self._spec, self._props)
 		pendingMove[self.Id] = nil -- the fields below carry the origin too
-		broadcast("Update", self.Id, Defaults.emitterFields(self._spec))
+		postEmitter(self, "Update", self.Id, Defaults.emitterFields(self._spec))
 	end
 end
 
@@ -511,7 +586,10 @@ function Emitter.Destroy(self: Emitter)
 	emitters[self.Id] = nil
 	pendingEmit[self.Id] = nil
 	pendingMove[self.Id] = nil
-	broadcast("Unregister", self.Id)
+	postEmitter(self, "Unregister", self.Id)
+	for _, w in self._workers do
+		workerLoad[w] -= self._perWorker
+	end
 
 	-- Workers may still clone from the template until they handle Unregister.
 	local template = self._template

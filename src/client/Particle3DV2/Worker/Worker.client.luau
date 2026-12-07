@@ -62,9 +62,10 @@ end)
 local connection: RBXScriptConnection? = nil
 local wake: () -> ()
 
-actor:BindToMessage("Register", function(id: number, spec: any)
+-- slot / share: this worker's index among the emitter's workers, and how many it is split across.
+actor:BindToMessage("Register", function(id: number, spec: any, slot: number, share: number)
 	debug.profilebegin("Particle3D.Register")
-	local s = Store.new(id, spec, index, workerCount, container, ignore)
+	local s = Store.new(id, spec, slot, share, container, ignore)
 	stores[id] = s
 	table.insert(list, s)
 	wake()
@@ -79,7 +80,7 @@ actor:BindToMessage("Update", function(id: number, fields: { [string]: any })
 		for _, key in EMITTER_FIELDS do
 			spec[key] = fields[key]
 		end
-		Store.apply(s, s.spec, workerCount)
+		Store.apply(s, s.spec)
 		wake()
 	end
 end)
@@ -231,15 +232,18 @@ local function onFrame(dt: number)
 
 	Output.flush(out)
 	if grow or trim then
+		-- This worker's share of the frame-wide clone/destroy budgets, shared by all its stores.
+		local growBudget = math.max(math.ceil(Config.GROW_PER_FRAME / workerCount), Config.GROW_MIN_PER_WORKER)
+		local trimBudget = math.ceil(Config.TRIM_PER_FRAME / workerCount)
 		for _, s in list do
-			if s.growWanted > 0 then
+			if s.growWanted > 0 and growBudget > 0 then
 				debug.profilebegin("Particle3D.Grow")
-				Store.grow(s)
+				growBudget -= Store.grow(s, growBudget)
 				debug.profileend()
 			end
-			if s.trimWanted > 0 then
+			if s.trimWanted > 0 and trimBudget > 0 then
 				debug.profilebegin("Particle3D.Trim")
-				Store.trim(s)
+				trimBudget -= Store.trim(s, trimBudget)
 				debug.profileend()
 			end
 		end

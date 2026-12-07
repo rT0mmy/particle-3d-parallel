@@ -22,6 +22,7 @@ export type View = {
 	tanH: number,
 	secV: number,
 	secH: number,
+	secD: number, -- secant of the frustum corner: any point in view has distance < depth * secD
 	pixelScale: number, -- screen pixels per stud at depth 1
 }
 
@@ -50,6 +51,7 @@ function View.new(): View
 		tanH = 1,
 		secV = 1,
 		secH = 1,
+		secD = 1,
 		pixelScale = 1,
 	}
 end
@@ -78,6 +80,7 @@ function View.update(v: View)
 	v.ux, v.uy, v.uz = up.X, up.Y, up.Z
 	v.tanV, v.tanH = tanV, tanH
 	v.secV, v.secH = math.sqrt(1 + tanV * tanV), math.sqrt(1 + tanH * tanH)
+	v.secD = math.sqrt(1 + tanV * tanV + tanH * tanH)
 	v.pixelScale = viewport.Y * 0.5 / (tanV / Config.FRUSTUM_MARGIN)
 end
 

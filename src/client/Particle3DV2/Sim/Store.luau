@@ -17,6 +17,7 @@ export type Store = {
 	spec: Spec,
 	container: Instance,
 	params: RaycastParams,
+	share: number, -- workers this emitter is split across (this store is one of them)
 
 	-- Capacity & pool --
 	cap: number,
@@ -73,6 +74,22 @@ export type Store = {
 	lut: { number }, -- over-lifetime LUT step currently applied to the part (0 = none)
 	lutRate: { number }, -- LUT steps per second of age (LUTSize - 1) / life
 	written: { Vector3 }, -- position of the last CFrame write (screen-movement threshold)
+	skip: { number }, -- SHOWN: LOD frame mask (0 / 1 / 3); otherwise: visibility re-test mask (near / far)
+
+	-- Emitter-level culling: a box around every particle (and every frozen OUT part), valid from
+	-- emitter time boxT. Expanded by the farthest any particle can travel since, it lets whole
+	-- frames skip the per-particle pass while it stays off screen. See Step.run.
+	cullable: boolean, -- motion is boundable: no moving-part collision, Restitution <= 1
+	cullMaxTime: number, -- longest culled stretch (static collision must be able to catch up)
+	spawnSpeed: number, -- fastest possible spawn speed
+	boxValid: boolean,
+	boxMin: Vector3,
+	boxMax: Vector3,
+	boxT: number,
+	boxSpeed: number, -- speed bound of every particle from boxT on
+	boxHasOut: boolean, -- box holds frozen OUT parts: they stay drawn past CullDistance, so ignore it
+	nextCensus: number, -- frame before which no census is attempted (back-off)
+	lastVisible: number, -- particles drawn last frame
 }
 
 const Store = {
@@ -107,11 +124,10 @@ end
 
 	@param s Store
 	@param spec Spec
-	@param workerCount number
 --]]
-function Store.apply(s: Store, spec: Spec, workerCount: number)
+function Store.apply(s: Store, spec: Spec)
 	s.spec = spec
-	s.ratePerWorker = spec.Rate / workerCount
+	s.ratePerWorker = spec.Rate / s.share
 	s.origin = spec.Origin
 
 	local accel = spec.Acceleration
@@ -125,18 +141,26 @@ function Store.apply(s: Store, spec: Spec, workerCount: number)
 	s.spin = spec.Orientation == 3
 	s.hasLUT = spec.SizeLUT ~= nil or spec.ColorLUT ~= nil or spec.TransparencyLUT ~= nil
 
+	-- Bounces with Restitution <= 1 and Friction >= 0 never gain speed; moving parts can add any.
+	s.cullable = not s.dynamic and (not s.collide or spec.Restitution <= 1)
+	s.cullMaxTime = if s.collide
+		then math.min(Config.EMITTER_CULL_MAX_TIME, spec.ChordTime * (Config.MAX_CASTS_PER_FRAME - 1))
+		else Config.EMITTER_CULL_MAX_TIME
+	s.spawnSpeed = math.max(math.abs(spec.SpeedMin), math.abs(spec.SpeedMax)) + spec.InitialVelocity.Magnitude
+	s.boxValid = false -- spawn speed or origin may have changed
+
 	if spec.CollisionGroup then
 		s.params.CollisionGroup = spec.CollisionGroup
 	end
 end
 
 --[[
-	Creates this worker's share of an emitter: capacity is MaxParticles / workerCount.
+	Creates this worker's share of an emitter: capacity is MaxParticles / share.
 
 	@param id number
 	@param spec Spec
-	@param workerIndex number
-	@param workerCount number
+	@param slot number -- this store's index among the emitter's workers
+	@param share number -- workers the emitter is split across
 	@param container Instance
 	@param ignore { Instance }
 	@return Store
@@ -144,12 +168,12 @@ end
 function Store.new(
 	id: number,
 	spec: Spec,
-	workerIndex: number,
-	workerCount: number,
+	slot: number,
+	share: number,
 	container: Instance,
 	ignore: { Instance }
 ): Store
-	local cap = math.max(1, math.ceil(spec.MaxParticles / workerCount))
+	local cap = math.max(1, math.ceil(spec.MaxParticles / share))
 	local zero = Vector3.zero
 
 	local s: Store = {
@@ -158,6 +182,7 @@ function Store.new(
 		spec = spec,
 		container = container,
 		params = makeParams(spec, ignore),
+		share = share,
 
 		cap = cap,
 		n = 0,
@@ -172,7 +197,7 @@ function Store.new(
 		trimWanted = 0,
 
 		pending = 0,
-		rateAcc = (workerIndex - 1) / workerCount,
+		rateAcc = (slot - 1) / share,
 		ratePerWorker = 0,
 		clock = 0,
 		origin = spec.Origin,
@@ -210,9 +235,22 @@ function Store.new(
 		lut = table.create(cap, 0),
 		lutRate = table.create(cap, 0),
 		written = table.create(cap, zero),
+		skip = table.create(cap, 0),
+
+		cullable = false,
+		cullMaxTime = 0,
+		spawnSpeed = 0,
+		boxValid = false,
+		boxMin = zero,
+		boxMax = zero,
+		boxT = 0,
+		boxSpeed = 0,
+		boxHasOut = false,
+		nextCensus = 0,
+		lastVisible = 0,
 	}
 
-	Store.apply(s, spec, workerCount)
+	Store.apply(s, spec)
 	return s
 end
 
@@ -265,6 +303,7 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 	local rot, spinAxis, spinRate = s.rot, s.spinAxis, s.spinRate
 	local clearT, hitT, checkT, checkPos = s.clearT, s.hitT, s.checkT, s.checkPos
 	local resting, restInst, shown, lut, lutRate = s.resting, s.restInst, s.shown, s.lut, s.lutRate
+	local skip = s.skip
 
 	for _ = 1, k do
 		n += 1
@@ -306,6 +345,7 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 		checkPos[n] = position
 		resting[n] = false
 		restInst[n] = false
+		skip[n] = 0
 		lut[n] = 0
 		if hasLUT then
 			lutRate[n] = lutSteps / lifespan
@@ -362,6 +402,7 @@ function Store.kill(s: Store, i: number)
 		s.t0[i] = s.t0[n]
 		s.rot[i] = s.rot[n]
 		s.written[i] = s.written[n]
+		s.skip[i] = s.skip[n]
 
 		if s.hasLUT then
 			s.lut[i] = s.lut[n]
@@ -396,16 +437,22 @@ function Store.kill(s: Store, i: number)
 end
 
 --[[
-	Serial only. Clones up to GROW_PER_FRAME parts into an unparented folder, then inserts the
-	whole folder into the DataModel in one go.
+	Serial only. Clones up to budget parts into an unparented folder, then inserts the whole
+	folder into the DataModel in one go.
 
 	@param s Store
+	@param budget number -- clones left in this worker's frame budget
+	@return number -- clones performed
 --]]
-function Store.grow(s: Store)
-	local want = math.min(s.growWanted, Config.GROW_PER_FRAME, s.cap - s.total)
-	if want <= 0 then
+function Store.grow(s: Store, budget: number): number
+	local room = s.cap - s.total
+	if room <= 0 then
 		s.growWanted = 0
-		return
+		return 0
+	end
+	local want = math.min(s.growWanted, budget, room)
+	if want <= 0 then
+		return 0
 	end
 
 	local folder = Instance.new("Folder")
@@ -426,6 +473,7 @@ function Store.grow(s: Store)
 	s.freeN = freeN
 	s.total += want
 	s.growWanted -= want
+	return want
 end
 
 --[[
@@ -452,12 +500,17 @@ end
 	chunk folders.
 
 	@param s Store
+	@param budget number -- destroys left in this worker's frame budget
+	@return number -- parts destroyed
 --]]
-function Store.trim(s: Store)
-	local k = math.min(s.trimWanted, Config.GROW_PER_FRAME, s.freeN)
-	if k <= 0 then
+function Store.trim(s: Store, budget: number): number
+	if s.freeN <= 0 then
 		s.trimWanted = 0
-		return
+		return 0
+	end
+	local k = math.min(s.trimWanted, budget, s.freeN)
+	if k <= 0 then
+		return 0
 	end
 
 	local free, freeN = s.free, s.freeN
@@ -469,6 +522,9 @@ function Store.trim(s: Store)
 	s.freeN = freeN
 	s.total -= k
 	s.trimWanted -= k
+	if s.trimWanted > 0 then
+		return k -- scan for empty chunks once, when the trim is done (GetChildren allocates)
+	end
 
 	-- Drop chunk folders that are now empty.
 	local chunks = s.chunks
@@ -479,6 +535,7 @@ function Store.trim(s: Store)
 			chunks[#chunks] = nil
 		end
 	end
+	return k
 end
 
 --[[

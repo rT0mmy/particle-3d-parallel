@@ -20,11 +20,16 @@ const LOD_FULL = Config.LOD_FULL_RATE
 const LOD_HALF = Config.LOD_HALF_RATE
 const HIDDEN_MASK = Config.HIDDEN_CHECK_INTERVAL - 1
 const VISIBILITY_MASK = Config.HIDDEN_VISIBILITY_INTERVAL - 1
+const FAR_MASK = Config.FAR_VISIBILITY_INTERVAL - 1
+const FAR_MARGIN = Config.FAR_MARGIN
+const CULL_MIN = Config.EMITTER_CULL_MIN_PARTICLES
+const CULL_BACKOFF = Config.EMITTER_CULL_BACKOFF
 const HIDDEN, SHOWN, OUT, STALE = Store.HIDDEN, Store.SHOWN, Store.OUT, Store.STALE
 const ORIENT_VELOCITY = 2
 const ORIENT_SPIN = 3
 const Z_AXIS = Vector3.zAxis
 const ZERO = Vector3.zero
+const INF = math.huge
 const PROFILE_DETAIL = Config.PROFILE_DETAIL
 
 const Step = {
@@ -46,6 +51,35 @@ local function lookAlong(position: Vector3, v: Vector3): CFrame
 		return CFrame.lookAlong(position, v, Z_AXIS)
 	end
 	return CFrame.new(position)
+end
+
+--[[
+	Whether the sphere bounding a box (padded by pad) can intersect the view frustum, using the same
+	padded-plane test as single particles.
+
+	@param view View
+	@param bmin Vector3
+	@param bmax Vector3
+	@param pad number
+	@param cullDistance number
+	@return boolean
+--]]
+local function boxVisible(view: View, bmin: Vector3, bmax: Vector3, pad: number, cullDistance: number): boolean
+	local c = (bmin + bmax) * 0.5
+	local r = (bmax - bmin).Magnitude * 0.5 + pad
+	local dx, dy, dz = c.X - view.cx, c.Y - view.cy, c.Z - view.cz
+	local z = dx * view.lx + dy * view.ly + dz * view.lz
+	if z <= -r or z >= cullDistance + r then
+		return false
+	end
+	local x = dx * view.rx + dy * view.ry + dz * view.rz
+	local limitX = z * view.tanH + r * view.secH
+	if x >= limitX or x <= -limitX then
+		return false
+	end
+	local y = dx * view.ux + dy * view.uy + dz * view.uz
+	local limitY = z * view.tanV + r * view.secV
+	return y < limitY and y > -limitY
 end
 
 --[[
@@ -142,11 +176,13 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 	local p0, v0, t0 = s.p0, s.v0, s.t0
 	local rot, spinAxis, spinRate = s.rot, s.spinAxis, s.spinRate
 	local resting, restPos, restInst, restLocal = s.resting, s.restPos, s.restInst, s.restLocal
-	local shown, lut, lutRate = s.shown, s.lut, s.lutRate
+	local shown, lut, lutRate, skip = s.shown, s.lut, s.lutRate, s.skip
+	local clearT, hitT = s.clearT, s.hitT
 
 	-- Hoisted constants --
 	local drag, invDrag, halfAccel, accel, terminal = s.drag, s.invDrag, s.halfAccel, s.accel, s.terminal
 	local collide, dynamic = s.collide, s.dynamic
+	local chord = spec.ChordTime
 	local orientation = spec.Orientation
 	local radius = spec.Radius
 	local cull = spec.CullDistance + radius
@@ -168,6 +204,8 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 	local lodFull, lodHalf = LOD_FULL * Tuning.LodScale, LOD_HALF * Tuning.LodScale
 	local minPixels = Tuning.MinScreenMovement
 	local minPixelsSq = minPixels * minPixels
+	-- Spinning particles change every frame even in place, so they never skip on screen distance.
+	local pixelSkip = minPixels > 0 and orientation ~= ORIENT_SPIN
 	local pixelScale = view.pixelScale
 	local written = s.written
 
@@ -177,6 +215,44 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 	local transparencyParts, transparencyValues, transparencyN =
 		out.transparencyParts, out.transparencyValues, out.transparencyN
 	local visibleCount = 0
+
+	-- Hidden particles beyond the cull distance in every frustum direction (plus slack) re-test rarely.
+	local farDist = cull * view.secD + padH + padV + FAR_MARGIN
+	local farSq = farDist * farDist
+
+	-- Emitter-level culling. While the box from the last census, grown by the farthest any particle
+	-- can have travelled since (speeds never grow: no moving parts, Restitution <= 1), is out of view,
+	-- pass 1 only retires dead particles. A census evaluates every particle and rebuilds the box; it
+	-- runs once nothing was drawn last frame. Culled stretches are capped so static collision can
+	-- catch up within its per-frame cast budget.
+	local culled, census = false, false
+	if s.cullable then
+		if s.boxValid then
+			local elapsed = T - s.boxT
+			if elapsed < s.cullMaxTime then
+				local reach = s.boxSpeed * elapsed
+				if drag <= 0 then
+					reach += halfAccel.Magnitude * elapsed * elapsed
+				end
+				local cullDistance = if s.boxHasOut then INF else spec.CullDistance
+				culled = not boxVisible(view, s.boxMin, s.boxMax, radius + reach, cullDistance)
+				if not culled then
+					s.nextCensus = frame + CULL_BACKOFF
+				end
+			end
+			if not culled then
+				s.boxValid = false
+			end
+		end
+		census = not culled and s.lastVisible == 0 and s.n >= CULL_MIN and frame >= s.nextCensus
+	end
+	local track = census or culled
+	local bmin, bmax = s.boxMin, s.boxMax
+	if census then
+		bmin, bmax = Vector3.one * INF, Vector3.one * -INF
+	end
+	local hasOut = if census then false else s.boxHasOut
+	local vmax2, tracked = 0, 0
 
 	-- Pass 1 sweeps the live particles; pass 2 spawns, then runs the same loop over the new tail.
 	local i, n = 1, s.n
@@ -202,7 +278,25 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 				continue -- slot i now holds the former last particle
 			end
 
+			-- Culled emitter: live particles are provably off screen, only new ones (pass 2) are run.
+			if culled and pass == 1 then
+				i += 1
+				continue
+			end
+
 			local state = shown[i]
+
+			-- Small on screen: off its LOD frames a shown particle keeps its last write and costs nothing.
+			-- Motion is closed-form and static collision is predictive, so nothing is lost by skipping.
+			if state == SHOWN then
+				local mask = skip[i]
+				if mask ~= 0 and bit32.band(frame + i, mask) ~= 0 then
+					visibleCount += 1
+					i += 1
+					continue
+				end
+			end
+
 			local pos: Vector3 = ZERO
 			local moved = true
 			local follow: CFrame? = nil
@@ -210,14 +304,17 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 			local visible = false
 			local due = true
 			local stride = 1 -- LUT step granularity, coarser when small on screen
+			local settled = false -- came to rest this frame: the final CFrame must be written
 			local z = 0
 
-			-- Hidden particles are re-tested every few frames (staggered by slot); new ones always.
+			-- Hidden particles are re-tested every few frames (staggered by slot, rarer when far); new
+			-- ones and census frames always.
 			if
 				state == SHOWN
 				or state == STALE
 				or age <= frameDt
-				or bit32.band(frame + i, VISIBILITY_MASK) == 0
+				or track
+				or bit32.band(frame + i, skip[i]) == 0
 			then
 				-- Motion & collision --
 				if resting[i] then
@@ -255,7 +352,16 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 								Collision.dynamic(s, i, T)
 							end
 						else
-							Collision.static(s, i, T)
+							-- Inline early-out: most frames the path is already verified past T.
+							local impact = hitT[i]
+							if impact <= T then
+								Collision.static(s, i, T)
+							elseif impact == INF then
+								local clear = clearT[i]
+								if clear < T + chord and clear < born[i] + lifespan then
+									Collision.static(s, i, T)
+								end
+							end
 						end
 						if PROFILE_DETAIL then
 							debug.profileend()
@@ -264,6 +370,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 
 					if resting[i] then
 						pos = restPos[i]
+						settled = true
 					else
 						dtp = T - t0[i]
 						if drag > 0 then
@@ -303,14 +410,33 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 						end
 					end
 				end
+
+				if not visible then
+					skip[i] = if dx * dx + dy * dy + dz * dz > farSq then FAR_MASK else VISIBILITY_MASK
+				end
+
+				if track then
+					bmin = bmin:Min(pos)
+					bmax = bmax:Max(pos)
+					tracked += 1
+					if not resting[i] then
+						local v = if drag > 0 then terminal + (v0[i] - terminal) * decay else v0[i] + accel * dtp
+						local speedSq = v:Dot(v)
+						if speedSq > vmax2 then
+							vmax2 = speedSq
+						end
+					end
+				end
 			end
 
 			-- Writes --
 			if visible then
 				visibleCount += 1
+				-- Static resting particles never move: only LUT steps and death can change them.
+				skip[i] = if resting[i] and not dynamic then 3 else stride - 1
 
 				-- Sub-pixel movement since the last write: skip (movement accumulates until it shows).
-				if due and moved and state == SHOWN and minPixels > 0 then
+				if due and moved and state == SHOWN and pixelSkip and not settled then
 					local delta = pos - written[i]
 					local scale = pixelScale / math.max(z, 0.1)
 					if delta:Dot(delta) * scale * scale < minPixelsSq then
@@ -319,7 +445,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 				end
 
 				-- Anything but SHOWN holds a parked, frozen or stale CFrame: always write.
-				if state ~= SHOWN or (due and moved) then
+				if state ~= SHOWN or (due and moved) or settled then
 					local cf: CFrame
 					if follow then
 						cf = follow
@@ -347,23 +473,35 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 					local step = if stride == 1
 						then math.floor(raw + 0.5) + 1
 						else math.min(math.floor(raw / stride + 0.5) * stride, lutSteps) + 1
-					if step ~= lut[i] then
+					local old = lut[i]
+					if step ~= old then
 						lut[i] = step
 						local p = part[i]
+						-- Property writes are the costliest per-part operation: skip values that did not
+						-- change between steps (flat sequence segments). old == 0: reused part, write all.
 						if sizeLUT then
-							sizeN += 1
-							sizeParts[sizeN] = p
-							sizeValues[sizeN] = sizeLUT[step]
+							local value = sizeLUT[step]
+							if old == 0 or value ~= sizeLUT[old] then
+								sizeN += 1
+								sizeParts[sizeN] = p
+								sizeValues[sizeN] = value
+							end
 						end
 						if colorLUT then
-							colorN += 1
-							colorParts[colorN] = p
-							colorValues[colorN] = colorLUT[step]
+							local value = colorLUT[step]
+							if old == 0 or value ~= colorLUT[old] then
+								colorN += 1
+								colorParts[colorN] = p
+								colorValues[colorN] = value
+							end
 						end
 						if transparencyLUT then
-							transparencyN += 1
-							transparencyParts[transparencyN] = p
-							transparencyValues[transparencyN] = transparencyLUT[step]
+							local value = transparencyLUT[step]
+							if old == 0 or value ~= transparencyLUT[old] then
+								transparencyN += 1
+								transparencyParts[transparencyN] = p
+								transparencyValues[transparencyN] = value
+							end
 						end
 					end
 				end
@@ -393,6 +531,14 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 				elseif state == SHOWN then
 					shown[i] = OUT
 				end
+
+				-- A frozen OUT part is drawn at written[i]: the box must cover it too.
+				if track and shown[i] == OUT then
+					local w = written[i]
+					bmin = bmin:Min(w)
+					bmax = bmax:Max(w)
+					hasOut = true
+				end
 			end
 
 			i += 1
@@ -417,6 +563,29 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 		s.staleN = 0
 		debug.profileend()
 	end
+
+	-- Emitter-level culling bookkeeping --
+	if census then
+		if visibleCount == 0 and tracked > 0 then
+			local speed = math.max(math.sqrt(vmax2), s.spawnSpeed)
+			if drag > 0 then
+				speed = math.max(speed, terminal.Magnitude) -- drag: |v| stays below max(|v|, |terminal|)
+			end
+			s.boxMin, s.boxMax, s.boxT, s.boxSpeed, s.boxHasOut = bmin, bmax, T, speed, hasOut
+			local cullDistance = if hasOut then INF else spec.CullDistance
+			s.boxValid = not boxVisible(view, bmin, bmax, radius, cullDistance)
+			if not s.boxValid then
+				s.nextCensus = frame + CULL_BACKOFF
+			end
+		end
+	elseif culled then
+		if visibleCount > 0 then
+			s.boxValid = false -- a new particle spawned in view
+		else
+			s.boxMin, s.boxMax = bmin, bmax -- new particles join the box
+		end
+	end
+	s.lastVisible = visibleCount
 
 	out.n = outN
 	out.sizeN = sizeN
