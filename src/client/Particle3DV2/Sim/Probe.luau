@@ -1,10 +1,6 @@
 --!strict
 --!native
 
--- Worker-side debug capture. Inert unless the Debug module enables it; every call site is guarded
--- by `Probe.enabled`, so the release cost is one table read per raycast/bounce.
--- Samples are flat number arrays published to a SharedTable for the main thread to draw.
-
 const Probe = {
 	enabled = false,
 	captureRays = false,

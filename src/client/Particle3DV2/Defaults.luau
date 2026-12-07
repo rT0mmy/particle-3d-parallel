@@ -1,8 +1,5 @@
 --!strict
 
--- Turns user-facing props into the flat Spec workers consume. Runs on the main thread (workers only
--- read EMITTER_FIELDS).
-
 const Config = require("./Config")
 const Types = require("./Types")
 
@@ -14,8 +11,6 @@ const Defaults = {}
 
 const ORIENTATIONS = { Template = 1, Random = 1, Velocity = 2, Spin = 3 }
 
--- The Spec fields applyEmitter writes: the only ones Emitter:Update can change, so the only ones
--- an "Update" message carries.
 Defaults.EMITTER_FIELDS = table.freeze({
 	"Origin",
 	"Adornee",

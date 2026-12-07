@@ -1,9 +1,6 @@
 --!strict
 --!native
 
--- Per-emitter, per-worker particle storage. Struct-of-arrays, preallocated to capacity, dense
--- [1..n] with O(1) swap-remove. No per-particle tables are ever allocated.
-
 const Config = require("../Config")
 const Types = require("../Types")
 
@@ -175,8 +172,6 @@ function Store.new(
 		trimWanted = 0,
 
 		pending = 0,
-		-- Each worker emits Rate / workerCount. Staggering their accumulator phases spaces the
-		-- combined emission evenly at 1 / Rate instead of all workers firing on the same frame.
 		rateAcc = (workerIndex - 1) / workerCount,
 		ratePerWorker = 0,
 		clock = 0,
@@ -232,9 +227,7 @@ function Store.setIgnore(s: Store, ignore: { Instance })
 end
 
 --[[
-	Spawns up to count particles. Parallel-safe (touches only Luau tables). window spreads birth
-	times over the past frame so rate emission doesn't band. Stale parts (died this frame) are
-	reused first, so their next CFrame write replaces the park write they would have needed.
+	Spawns up to count particles. Parallel-safe (touches only Luau tables)
 
 	@param s Store
 	@param count number
@@ -340,10 +333,7 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 end
 
 --[[
-	Swap-removes particle i. A shown part goes on the stale stack (reused or parked by Step this
-	frame), a parked one straight back to the free stack. With ParkOnDeath = false every part goes
-	straight back unparked: a reuse that stays hidden leaves it where it died. Columns the store's
-	mode never reads are not copied.
+	Swap-removes particle
 
 	@param s Store
 	@param i number

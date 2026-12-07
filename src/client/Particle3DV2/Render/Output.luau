@@ -1,10 +1,6 @@
 --!strict
 --!native
 
--- Per-worker write batch. Filled in parallel, flushed once in the serial phase:
--- one BulkMoveTo for every CFrame, then the (LUT-quantized) over-lifetime property writes.
--- Arrays are reused across frames; only the stale tail is cleared so BulkMoveTo sees equal lengths.
-
 export type Output = {
 	mover: WorldRoot, -- BulkMoveTo target: Workspace, or the worker's WorldModel
 	parts: { BasePart },

@@ -1,24 +1,6 @@
 --!strict
 --!native
 
--- Two collision modes, both on top of closed-form motion segments:
---
---  Static (CollideWithMovingParts = false)
---    The trajectory is cast *ahead* in chords of Spec.ChordTime (sagitta <= CHORD_TOLERANCE).
---    A clear chord is never re-cast and a hit is stored as a predicted impact time, so a particle
---    costs ~1/ChordTime rays per second (≈10/s under default gravity) instead of one per frame.
---    Moving geometry is not tracked.
---
---  Dynamic (CollideWithMovingParts = true)
---    Each update sweeps from the last checked position to the current one, bounces use the
---    surface's velocity at the contact point, and resting particles ride the part they landed on
---    (and fall again if it is removed).
---
--- Rays follow the particle centre, so a ray hit only says which surface is in the way. The bounce
--- happens at the moment the centre comes within SurfaceOffset of that surface (contactTime), from
--- where the particle actually is then: no teleport, so a bounce never adds energy and settling
--- particles come to rest instead of hopping on the spot.
-
 const Config = require("../Config")
 const Store = require("./Store")
 const Probe = require("./Probe")
@@ -105,10 +87,7 @@ local function cast(s: Store, from: Vector3, direction: Vector3): RaycastResult?
 end
 
 --[[
-	Time at which particle i's centre first comes within SurfaceOffset of the plane (surface,
-	normal), searched over the segment up to `to`. If the centre is already that close at `from`,
-	the crossing is looked for since the segment start (e.g. the way down from a hop that started
-	on this surface); with none found (spawned inside the band) the contact is `from`.
+	Time at which particle i's centre first comes within SurfaceOffset of the plane (surface, normal)
 
 	@param s Store
 	@param i number
@@ -247,8 +226,6 @@ local function bounce(s: Store, i: number, t: number, p: Vector3, normal: Vector
 	end
 
 	if vn > 0 then
-		-- Already separating (grazing hit): restart from here, keep velocity. vn == 0 (sitting on the
-		-- surface) falls through to the rest test.
 		setSegment(s, i, p, v, t)
 		return
 	end
@@ -270,9 +247,7 @@ local function bounce(s: Store, i: number, t: number, p: Vector3, normal: Vector
 end
 
 --[[
-	Lookahead casting against a static world: keeps the trajectory verified at least one chord
-	ahead of T (so a contact is known before the part could visibly sink into the surface), stores
-	the predicted impact, and bounces when emitter time reaches it.
+	Lookahead casting against a static world
 
 	@param s Store
 	@param i number
@@ -323,8 +298,7 @@ function Collision.static(s: Store, i: number, T: number)
 end
 
 --[[
-	Swept casting against a moving world, from the last checked position to the current one. The
-	sweep is extended by SurfaceOffset so a surface is found as soon as the centre gets that close.
+	Swept casting against a moving world
 
 	@param s Store
 	@param i number

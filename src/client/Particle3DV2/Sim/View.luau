@@ -1,8 +1,7 @@
 --!strict
 --!native
 
--- Camera basis + frustum tangents, captured once per worker per frame as plain numbers so the
--- per-particle visibility test is a handful of multiply-adds (no Vector3 method calls).
+-- Camera basis + frustum tangents
 
 const Config = require("../Config")
 

@@ -1,15 +1,7 @@
 --!strict
 --!native
 
--- The per-frame particle loop for one emitter store. Runs in parallel.
---
--- Per particle: lifetime → collision (mode-specific) → closed-form position → frustum/distance test →
--- LOD-staggered CFrame write (visible only) → quantized over-lifetime writes (visible, on step change).
--- Hidden particles re-test every HIDDEN_VISIBILITY_INTERVAL frames; resting static ones never write.
--- Emission runs after the death sweep, so a dying shown part is handed straight to a new particle
--- instead of being parked and moved again next frame. A part that leaves the view is only parked
--- if where it was last written could be seen; otherwise it stays put (no write) until it returns.
--- Motion is inlined here on purpose: cross-module calls can't be inlined by the compiler.
+-- The per-frame particle loop for one emitter store
 
 const Config = require("../Config")
 const Store = require("./Store")
@@ -376,10 +368,8 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 					end
 				end
 			elseif state ~= HIDDEN then
-				-- Not in view. A stale part must be parked; a shown or frozen one may stay where it
-				-- was last written as long as that spot is off screen (at any distance: the engine
-				-- would still draw it beyond CullDistance).
 				local park = state == STALE
+
 				if not park then
 					local w = written[i]
 					local dx, dy, dz = w.X - cx, w.Y - cy, w.Z - cz
@@ -409,8 +399,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 		end
 	end
 	debug.profileend()
-
-	-- Parts of particles that died while shown and were not reused this frame: park them.
+	
 	local staleN = s.staleN
 	if staleN > 0 then
 		debug.profilebegin("Particle3D.ParkStale")

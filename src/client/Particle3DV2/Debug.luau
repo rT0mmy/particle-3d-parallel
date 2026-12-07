@@ -1,10 +1,5 @@
 --!strict
 
--- Debug tooling: Iris panel (stats, plots, per-worker table, live emitter controls) and
--- CeiveImGizmo overlays (emitters, cull ranges, collision rays/hits, resting particles).
--- Only required by Particle3D.EnableDebug(); release builds never load Iris or ImGizmo.
--- Gizmo data comes from worker Probes via SharedTable; drawing happens here on the main thread.
-
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
 const RunService = game:GetService("RunService")
 const SharedTableRegistry = game:GetService("SharedTableRegistry")

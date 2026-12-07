@@ -1,17 +1,12 @@
 --!strict
 --!native
 
--- One simulation worker (Actor). Owns a slice of every emitter's particles.
--- Frame: PreRender (parallel) simulate all stores → task.synchronize only if there is anything to
--- write → one BulkMoveTo + quantized property writes + amortized pool growth.
-
 const RunService = game:GetService("RunService")
 const SharedTableRegistry = game:GetService("SharedTableRegistry")
 
 const actor = script:GetActor()
 assert(actor, "[Particle3D]: worker script must run inside an Actor")
 
--- Clones are parented next to the template, so these paths hold for every worker.
 const Config = require("../Config")
 const Store = require("../Sim/Store")
 const View = require("../Sim/View")
@@ -64,7 +59,6 @@ actor:BindToMessage("Init", function(workerIndex: number, count: number, folder:
 	end
 end)
 
--- The frame loop is only connected while there is work; an idle worker costs the engine nothing.
 local connection: RBXScriptConnection? = nil
 local wake: () -> ()
 
@@ -77,7 +71,7 @@ actor:BindToMessage("Register", function(id: number, spec: any)
 	debug.profileend()
 end)
 
--- Carries only the emitter fields (Defaults.EMITTER_FIELDS); an absent key means nil.
+-- Carries only the emitter fields 
 actor:BindToMessage("Update", function(id: number, fields: { [string]: any })
 	local s = stores[id]
 	if s then
