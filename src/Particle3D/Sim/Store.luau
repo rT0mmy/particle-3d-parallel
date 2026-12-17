@@ -2,6 +2,7 @@
 --!native
 
 const Config = require("../Config")
+const Distribution = require("../Distribution")
 const Types = require("../Types")
 
 type Spec = Types.Spec
@@ -10,6 +11,10 @@ const INF = math.huge
 const TAU = math.pi * 2
 const HIDDEN = 0
 const STALE = 3
+
+-- Collision mode is fixed at creation. Unused fields share one empty array
+-- so the hot loop keeps a flat store and accidental writes fail immediately.
+const UNUSED: { any } = table.freeze({})
 
 export type Store = {
 	id: number,
@@ -136,8 +141,6 @@ function Store.apply(s: Store, spec: Spec)
 	s.drag = spec.Drag
 	s.invDrag = if spec.Drag > 0 then 1 / spec.Drag else 0
 	s.terminal = if spec.Drag > 0 then accel / spec.Drag else Vector3.zero
-	s.collide = spec.CanCollide
-	s.dynamic = spec.CanCollide and spec.CollideWithMovingParts
 	s.spin = spec.Orientation == 3
 	s.hasLUT = spec.SizeLUT ~= nil or spec.ColorLUT ~= nil or spec.TransparencyLUT ~= nil
 
@@ -155,7 +158,7 @@ function Store.apply(s: Store, spec: Spec)
 end
 
 --[[
-	Creates this worker's share of an emitter: capacity is MaxParticles / share.
+	Creates this worker's share of an emitter. Earlier slots take any remainder.
 
 	@param id number
 	@param spec Spec
@@ -173,7 +176,10 @@ function Store.new(
 	container: Instance,
 	ignore: { Instance }
 ): Store
-	local cap = math.max(1, math.ceil(spec.MaxParticles / share))
+	local cap = Distribution.capacity(spec.MaxParticles, slot, share)
+	local collide = spec.CanCollide
+	local dynamic = collide and spec.CollideWithMovingParts
+	local predictive = collide and not dynamic
 	local zero = Vector3.zero
 
 	local s: Store = {
@@ -197,7 +203,7 @@ function Store.new(
 		trimWanted = 0,
 
 		pending = 0,
-		rateAcc = (slot - 1) / share,
+		rateAcc = (share - slot) / share, -- larger slots receive the first particles
 		ratePerWorker = 0,
 		clock = 0,
 		origin = spec.Origin,
@@ -207,8 +213,8 @@ function Store.new(
 		drag = 0,
 		invDrag = 0,
 		terminal = zero,
-		collide = false,
-		dynamic = false,
+		collide = collide,
+		dynamic = dynamic,
 		spin = false,
 		hasLUT = false,
 
@@ -221,16 +227,16 @@ function Store.new(
 		rot = table.create(cap, CFrame.identity),
 		spinAxis = table.create(cap, Vector3.yAxis),
 		spinRate = table.create(cap, 0),
-		clearT = table.create(cap, 0),
-		hitT = table.create(cap, INF),
-		hitPos = table.create(cap, zero),
-		hitNormal = table.create(cap, Vector3.yAxis),
-		checkT = table.create(cap, 0),
-		checkPos = table.create(cap, zero),
-		resting = table.create(cap, false),
-		restPos = table.create(cap, zero),
-		restInst = table.create(cap, false) :: any,
-		restLocal = table.create(cap, CFrame.identity),
+		resting = if collide then table.create(cap, false) else UNUSED,
+		restPos = if collide then table.create(cap, zero) else UNUSED,
+		clearT = if predictive then table.create(cap, 0) else UNUSED,
+		hitT = if predictive then table.create(cap, INF) else UNUSED,
+		hitPos = if predictive then table.create(cap, zero) else UNUSED,
+		hitNormal = if predictive then table.create(cap, Vector3.yAxis) else UNUSED,
+		checkT = if dynamic then table.create(cap, 0) else UNUSED,
+		checkPos = if dynamic then table.create(cap, zero) else UNUSED,
+		restInst = if dynamic then table.create(cap, false) :: any else UNUSED,
+		restLocal = if dynamic then table.create(cap, CFrame.identity) else UNUSED,
 		shown = table.create(cap, 0),
 		lut = table.create(cap, 0),
 		lutRate = table.create(cap, 0),
@@ -262,6 +268,13 @@ end
 --]]
 function Store.setIgnore(s: Store, ignore: { Instance })
 	s.params.FilterDescendantsInstances = ignore
+	-- Both predicted hits and verified clear paths used the previous filter.
+	if s.collide and not s.dynamic then
+		for i = 1, s.n do
+			s.hitT[i] = INF
+			s.clearT[i] = s.clock
+		end
+	end
 end
 
 --[[
@@ -292,6 +305,7 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 	local initialVelocity = spec.InitialVelocity
 	local randomRotation = spec.RandomRotation
 	local spin = s.spin
+	local collide, dynamic = s.collide, s.dynamic
 	local hasLUT = s.hasLUT
 	local lutSteps = spec.LUTSize - 1
 	local spinMin, spinSpan = spec.SpinMin, spec.SpinMax - spec.SpinMin
@@ -314,6 +328,7 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 			shown[n] = STALE
 		else
 			part[n] = free[freeN]
+			free[freeN] = nil
 			freeN -= 1
 			shown[n] = HIDDEN
 		end
@@ -339,12 +354,17 @@ function Store.spawn(s: Store, count: number, T: number, window: number, rng: Ra
 		p0[n] = position
 		v0[n] = direction * (speedMin + speedSpan * rng:NextNumber()) + initialVelocity
 		t0[n] = birth
-		clearT[n] = birth
-		hitT[n] = INF
-		checkT[n] = birth
-		checkPos[n] = position
-		resting[n] = false
-		restInst[n] = false
+		if collide then
+			resting[n] = false
+			if dynamic then
+				checkT[n] = birth
+				checkPos[n] = position
+				restInst[n] = false
+			else
+				clearT[n] = birth
+				hitT[n] = INF
+			end
+		end
 		skip[n] = 0
 		lut[n] = 0
 		if hasLUT then
@@ -413,10 +433,9 @@ function Store.kill(s: Store, i: number)
 			s.spinRate[i] = s.spinRate[n]
 		end
 		if s.collide then
-			local resting, restPos, hitNormal = s.resting, s.restPos, s.hitNormal
+			local resting, restPos = s.resting, s.restPos
 			resting[i] = resting[n]
 			restPos[i] = restPos[n]
-			hitNormal[i] = hitNormal[n]
 			if s.dynamic then
 				local checkT, checkPos, restInst, restLocal = s.checkT, s.checkPos, s.restInst, s.restLocal
 				checkT[i] = checkT[n]
@@ -428,11 +447,15 @@ function Store.kill(s: Store, i: number)
 				clearT[i] = clearT[n]
 				hitT[i] = hitT[n]
 				hitPos[i] = hitPos[n]
+				s.hitNormal[i] = s.hitNormal[n]
 			end
 		end
 	end
 
-	s.restInst[n] = false
+	part[n] = nil
+	if s.dynamic then
+		s.restInst[n] = false
+	end
 	s.n = n - 1
 end
 

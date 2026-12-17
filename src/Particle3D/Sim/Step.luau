@@ -305,6 +305,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 			local due = true
 			local stride = 1 -- LUT step granularity, coarser when small on screen
 			local settled = false -- came to rest this frame: the final CFrame must be written
+			local isResting = false
 			local z = 0
 
 			-- Hidden particles are re-tested every few frames (staggered by slot, rarer when far); new
@@ -317,7 +318,8 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 				or bit32.band(frame + i, skip[i]) == 0
 			then
 				-- Motion & collision --
-				if resting[i] then
+				isResting = collide and resting[i]
+				if isResting then
 					moved = false
 					pos = restPos[i]
 					if dynamic then
@@ -326,16 +328,14 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 							local support = entry :: BasePart
 							if support.Parent == nil then
 								Collision.release(s, i, T)
+								isResting = false
 								moved = true
 							else
 								local cf = support.CFrame * restLocal[i]
 								follow = cf
-								local p = cf.Position
-								if p ~= pos then
-									restPos[i] = p
-									pos = p
-									moved = true
-								end
+								pos = cf.Position
+								restPos[i] = pos
+								moved = pos ~= written[i]
 							end
 						end
 					end
@@ -366,9 +366,10 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 						if PROFILE_DETAIL then
 							debug.profileend()
 						end
+						isResting = resting[i]
 					end
 
-					if resting[i] then
+					if isResting then
 						pos = restPos[i]
 						settled = true
 					else
@@ -419,7 +420,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 					bmin = bmin:Min(pos)
 					bmax = bmax:Max(pos)
 					tracked += 1
-					if not resting[i] then
+					if not isResting then
 						local v = if drag > 0 then terminal + (v0[i] - terminal) * decay else v0[i] + accel * dtp
 						local speedSq = v:Dot(v)
 						if speedSq > vmax2 then
@@ -433,7 +434,7 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 			if visible then
 				visibleCount += 1
 				-- Static resting particles never move: only LUT steps and death can change them.
-				skip[i] = if resting[i] and not dynamic then 3 else stride - 1
+				skip[i] = if isResting and not dynamic then 3 else stride - 1
 
 				-- Sub-pixel movement since the last write: skip (movement accumulates until it shows).
 				if due and moved and state == SHOWN and pixelSkip and not settled then
@@ -444,12 +445,17 @@ function Step.run(s: Store, view: View, out: Output, dt: number, frame: number, 
 					end
 				end
 
+				-- A support can turn in place even when translation is below the pixel threshold.
+				if follow and due and not moved then
+					moved = follow.Rotation ~= rot[i]
+				end
 				-- Anything but SHOWN holds a parked, frozen or stale CFrame: always write.
 				if state ~= SHOWN or (due and moved) or settled then
 					local cf: CFrame
 					if follow then
 						cf = follow
-					elseif resting[i] then
+						rot[i] = follow.Rotation
+					elseif isResting then
 						cf = rot[i] + pos
 					elseif orientation == ORIENT_VELOCITY then
 						-- dtp/decay come from this frame's position (0/1 right after a release).

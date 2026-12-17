@@ -147,6 +147,11 @@ end)
 	Zeroes this worker's stats (and debug samples) before it goes to sleep.
 --]]
 local function publishIdle()
+	-- No later flush is guaranteed to trim the previous BulkMoveTo batch.
+	table.clear(out.parts)
+	table.clear(out.cframes)
+	out.flushedN = 0
+	lastFlushMs = 0
 	for _, key in keys do
 		stats[key] = 0
 	end
@@ -181,10 +186,13 @@ local function onFrame(dt: number)
 	local now = os.clock()
 	local alive, grow, trim, awake = 0, false, false, false
 	for _, s in list do
-		debug.profilebegin(s.profileLabel)
-		Step.run(s, view, out, dt, frame, rng)
+		-- Empty stores still need pool maintenance while another emitter keeps this worker awake.
+		if s.n > 0 or s.pending > 0 or (s.spec.Enabled and s.ratePerWorker > 0) then
+			debug.profilebegin(s.profileLabel)
+			Step.run(s, view, out, dt, frame, rng)
+			debug.profileend()
+		end
 		Store.updateTrim(s, now)
-		debug.profileend()
 		alive += s.n
 		grow = grow or s.growWanted > 0
 		trim = trim or s.trimWanted > 0

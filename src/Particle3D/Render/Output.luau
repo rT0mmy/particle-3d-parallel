@@ -95,6 +95,7 @@ function Output.flush(o: Output)
 		local sizeParts, sizeValues = o.sizeParts, o.sizeValues
 		for k = 1, o.sizeN do
 			sizeParts[k].Size = sizeValues[k]
+			sizeParts[k] = nil
 		end
 		debug.profileend()
 	end
@@ -104,6 +105,7 @@ function Output.flush(o: Output)
 		local colorParts, colorValues = o.colorParts, o.colorValues
 		for k = 1, o.colorN do
 			colorParts[k].Color = colorValues[k]
+			colorParts[k] = nil
 		end
 		debug.profileend()
 	end
@@ -113,6 +115,7 @@ function Output.flush(o: Output)
 		local transparencyParts, transparencyValues = o.transparencyParts, o.transparencyValues
 		for k = 1, o.transparencyN do
 			transparencyParts[k].Transparency = transparencyValues[k]
+			transparencyParts[k] = nil
 		end
 		debug.profileend()
 	end

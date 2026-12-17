@@ -5,27 +5,20 @@
 -- Uncomment the performance report at the bottom to print averaged stats every few seconds.
 
 const ReplicatedStorage = game:GetService("ReplicatedStorage")
-const RunService = game:GetService("RunService")
 const UserInputService = game:GetService("UserInputService")
 
 const Particle3D = require(ReplicatedStorage:WaitForChild("Particle3D"))
 
-const emitterFolder = workspace:WaitForChild("Particle3DEmitters")
-
--- Particles shouldn't bounce off the emitter parts or their templates.
-Particle3D.SetCollisionIgnoreList({ emitterFolder })
-
-for _, v in emitterFolder:GetChildren() do
-	local Emitter = Particle3D.new(
-		v:FindFirstChild("Particle") :: BasePart,
-
+local function createEmitter(template: BasePart, position: Vector3)
+	Particle3D.new(
+		template,
 		{
 			MaxParticles = 4096,
-			Position = (v :: BasePart).Position,
+			Position = position,
 			SkipWhenFar = true,
 			SpreadAngle = 180,
 			Speed = NumberRange.new(0, 20),
-			Rate = 64
+			Rate = 64,
 		},
 
 		{
@@ -44,12 +37,29 @@ for _, v in emitterFolder:GetChildren() do
 			-- ParkOnDeath = true
 		}
 	)
+end
 
-	-- task.spawn(function()
-	-- 	while task.wait(1) do
-	-- 		Emitter:Emit(512)
-	-- 	end
-	-- end)
+local emitterFolder = workspace:WaitForChild("Particle3DEmitters", 2)
+if emitterFolder then
+	Particle3D.SetCollisionIgnoreList({ emitterFolder })
+	for _, source in emitterFolder:GetChildren() do
+		if not source:IsA("BasePart") then
+			continue
+		end
+		local template = source:FindFirstChild("Particle")
+		if template and template:IsA("BasePart") then
+			createEmitter(template, source.Position)
+		else
+			warn(`[Particle3D demo] Skipping {source:GetFullName()} without a Particle BasePart`)
+		end
+	end
+else
+	-- A fresh dev build has no authored emitters.
+	local template = Instance.new("Part")
+	template.Size = Vector3.one * 0.4
+	template.Color = Color3.fromRGB(80, 170, 255)
+	createEmitter(template, Vector3.new(0, 12, 0))
+	template:Destroy()
 end
 
 -- F3: debug --
@@ -69,6 +79,7 @@ end)
 
 -- -- Performance report: averages over each window, printed to the output. --
 
+-- const RunService = game:GetService("RunService")
 -- const REPORT_INTERVAL = 5 -- seconds per report
 -- const WARMUP = 3 -- seconds ignored at start (pool prewarm, first bursts)
 

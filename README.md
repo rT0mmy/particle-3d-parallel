@@ -139,7 +139,7 @@ The template part is cloned once and prepared: anchored, non-collidable, non-que
 | `SpawnRadius` | `0` | Spawn uniformly inside a sphere of this radius. |
 | `Rate` | `0` | Particles per second. |
 | `Enabled` | `true` | `false` stops both rate emission and bursts. |
-| `MaxParticles` | `256` | Pool capacity. *Creation only.* |
+| `MaxParticles` | `256` | Total capacity across all workers, rounded down with a minimum of 1. *Creation only.* |
 | `Prewarm` | `false` | Clone the whole pool up front instead of growing on demand. Use it for emitters that must burst instantly. *Creation only.* |
 | `CullDistance` | `512` | Particles farther than this from the camera are hidden. |
 | `SkipWhenFar` | `true` | Don't spawn while the emitter is beyond `CullDistance`. |
@@ -197,6 +197,7 @@ All of these are set at creation.
 - With a fade-out that ends fully transparent, set `ParkOnDeath = false`.
 - Use `Prewarm = true` on emitters that fire large bursts.
 - Leave `CollideWithMovingParts` off unless particles really need to land on moving things.
+- Set `CanCollide = false` for effects that pass through geometry. This skips raycasts and all per-particle collision arrays. Static and moving-part modes each allocate only the six arrays they use.
 - Profile `WorkerCount` on your target devices with `Particle3D.Configure`. The best value depends on the core count.
 - Everything is labelled in the MicroProfiler under `Particle3D.*`.
 
@@ -236,15 +237,19 @@ rojo serve dev.project.json
 | Path | Contents |
 |---|---|
 | `src/Particle3D/` | The library: everything a consumer needs. |
-| `demo/Demo.client.luau` | Turns every part in `workspace.Particle3DEmitters` into an emitter that uses its `Particle` child as the template. Press **F3** for the debug panel. |
+| `demo/Demo.client.luau` | Uses each part in `workspace.Particle3DEmitters` with a `Particle` child as an emitter. If the folder is missing after two seconds, a sample emitter runs at (0, 12, 0). Press **F3** for the debug panel. |
 | `default.project.json` | Library only. This is what a parent project mounts. |
 | `dev.project.json` | The full demo place: library, packages and demo script. |
+
+Run `lune run tests/distribution.luau` with Lune to check pool sizing and burst distribution without Studio.
+Run `lune run tests/collisionStorage.luau` from the repository root to check collision storage, bouncing, resting and slot reuse against a simulated floor.
 
 ### Source layout
 
 | Module | Role |
 |---|---|
 | `init.luau` | Public API and scheduler: worker pool, emitter-to-worker assignment, batched messages. |
+| `Distribution.luau` | Splits pool capacity and bursts across workers, including uneven splits. |
 | `Defaults.luau` | Turns user props into the flat spec the workers simulate, and prepares the template. |
 | `Worker/` | The Actor template; its script runs the per-frame loop in parallel. |
 | `Sim/Store.luau` | Particle data stored one table per field, the part pool, spawning and removal. |

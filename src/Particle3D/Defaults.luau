@@ -78,12 +78,11 @@ end
 --[[
 	Samples a NumberSequence at t (linear, envelope ignored).
 
-	@param sequence NumberSequence
+	@param keypoints { NumberSequenceKeypoint }
 	@param t number
 	@return number
 --]]
-local function sampleNumber(sequence: NumberSequence, t: number): number
-	local keypoints = sequence.Keypoints
+local function sampleNumber(keypoints: { NumberSequenceKeypoint }, t: number): number
 	for k = 1, #keypoints - 1 do
 		local a, b = keypoints[k], keypoints[k + 1]
 		if t <= b.Time then
@@ -100,12 +99,11 @@ end
 --[[
 	Samples a ColorSequence at t (linear).
 
-	@param sequence ColorSequence
+	@param keypoints { ColorSequenceKeypoint }
 	@param t number
 	@return Color3
 --]]
-local function sampleColor(sequence: ColorSequence, t: number): Color3
-	local keypoints = sequence.Keypoints
+local function sampleColor(keypoints: { ColorSequenceKeypoint }, t: number): Color3
 	for k = 1, #keypoints - 1 do
 		local a, b = keypoints[k], keypoints[k + 1]
 		if t <= b.Time then
@@ -133,6 +131,7 @@ local function prepareTemplate(template: BasePart, props: ParticleProps): BasePa
 		"[Particle3D]: the particle template must be a BasePart"
 	)
 
+	assert(template.Archivable, "[Particle3D]: particle template must be Archivable to clone it")
 	local prepared = template:Clone()
 	local scale = props.Size or 1
 	if scale ~= 1 then
@@ -266,25 +265,28 @@ function Defaults.build(
 	local transparencyLUT: { number }? = nil
 
 	if particleProps.SizeOverLife then
+		local keypoints = particleProps.SizeOverLife.Keypoints
 		local lut = table.create(lutSize)
 		for k = 1, lutSize do
-			local multiplier = sampleNumber(particleProps.SizeOverLife, (k - 1) / (lutSize - 1))
+			local multiplier = sampleNumber(keypoints, (k - 1) / (lutSize - 1))
 			maxSizeMultiplier = math.max(maxSizeMultiplier, multiplier)
 			lut[k] = size * multiplier
 		end
 		sizeLUT = lut
 	end
 	if particleProps.ColorOverLife then
+		local keypoints = particleProps.ColorOverLife.Keypoints
 		local lut = table.create(lutSize)
 		for k = 1, lutSize do
-			lut[k] = sampleColor(particleProps.ColorOverLife, (k - 1) / (lutSize - 1))
+			lut[k] = sampleColor(keypoints, (k - 1) / (lutSize - 1))
 		end
 		colorLUT = lut
 	end
 	if particleProps.TransparencyOverLife then
+		local keypoints = particleProps.TransparencyOverLife.Keypoints
 		local lut = table.create(lutSize)
 		for k = 1, lutSize do
-			lut[k] = sampleNumber(particleProps.TransparencyOverLife, (k - 1) / (lutSize - 1))
+			lut[k] = sampleNumber(keypoints, (k - 1) / (lutSize - 1))
 		end
 		transparencyLUT = lut
 	end
@@ -306,7 +308,7 @@ function Defaults.build(
 		SpawnRadius = 0,
 		Rate = 0,
 		Enabled = true,
-		MaxParticles = math.max(1, emitterProps.MaxParticles or emitterProps.ParticlePoolSize or 256),
+		MaxParticles = math.max(1, math.floor(emitterProps.MaxParticles or emitterProps.ParticlePoolSize or 256)),
 		Prewarm = bool(emitterProps.Prewarm, false),
 		CullDistance = 512,
 		SkipWhenFar = true,

@@ -161,10 +161,13 @@ local function setSegment(s: Store, i: number, p: Vector3, v: Vector3, t: number
 	s.p0[i] = p
 	s.v0[i] = v
 	s.t0[i] = t
-	s.clearT[i] = t
-	s.hitT[i] = INF
-	s.checkT[i] = t
-	s.checkPos[i] = p
+	if s.dynamic then
+		s.checkT[i] = t
+		s.checkPos[i] = p
+	else
+		s.clearT[i] = t
+		s.hitT[i] = INF
+	end
 end
 
 --[[
@@ -181,7 +184,6 @@ end
 local function rest(s: Store, i: number, p: Vector3, normal: Vector3, v: Vector3, t: number, support: BasePart?)
 	s.resting[i] = true
 	s.restPos[i] = p
-	s.hitT[i] = INF
 
 	-- Freeze the orientation so resting particles never need a new CFrame.
 	local orientation = s.spec.Orientation
@@ -195,7 +197,9 @@ local function rest(s: Store, i: number, p: Vector3, normal: Vector3, v: Vector3
 		s.rot[i] = CFrame.fromAxisAngle(s.spinAxis[i], s.spinRate[i] * (t - s.born[i]))
 	end
 
-	if support and s.dynamic then
+	if not s.dynamic then
+		s.hitT[i] = INF
+	elseif support then
 		s.restInst[i] = support
 		s.restLocal[i] = support.CFrame:ToObjectSpace(s.rot[i] + p)
 	else
@@ -307,6 +311,7 @@ end
 function Collision.dynamic(s: Store, i: number, T: number)
 	local checkT, checkPos = s.checkT, s.checkPos
 	local offset = s.spec.SurfaceOffset
+	local lastNormal = Vector3.yAxis
 
 	for _ = 1, MAX_BOUNCES do
 		local from = checkT[i]
@@ -333,7 +338,7 @@ function Collision.dynamic(s: Store, i: number, T: number)
 
 		local surface, normal = result.Position, result.Normal
 		local t = contactTime(s, i, from, T, surface, normal)
-		s.hitNormal[i] = normal
+		lastNormal = normal
 		bounce(s, i, t, contactPosition(s, i, t, surface, normal), normal, result.Instance :: BasePart)
 		if s.resting[i] then
 			return
@@ -341,7 +346,7 @@ function Collision.dynamic(s: Store, i: number, T: number)
 	end
 
 	-- Bounce budget exhausted: settle where we are.
-	rest(s, i, checkPos[i], s.hitNormal[i], ZERO, T, nil)
+	rest(s, i, checkPos[i], lastNormal, ZERO, T, nil)
 end
 
 --[[

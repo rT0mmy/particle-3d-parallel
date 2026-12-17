@@ -35,6 +35,7 @@ const SharedTableRegistry = game:GetService("SharedTableRegistry")
 const Config = require("@self/Config")
 const Types = require("@self/Types")
 const Defaults = require("@self/Defaults")
+const Distribution = require("@self/Distribution")
 
 export type EmitterProps = Types.EmitterProps
 export type Profiler = Types.Profiler
@@ -55,8 +56,7 @@ type EmitterData = {
 	_template: BasePart,
 	_destroyed: boolean,
 	_workers: { number }, -- worker indices this emitter is split across (slot order)
-	_perWorker: number, -- particle capacity per worker, counted in workerLoad
-	_emitCursor: number, -- rotates burst remainders over _workers
+	_emitCursor: number, -- next particle in the round-robin pool
 }
 export type Emitter = typeof(setmetatable({} :: EmitterData, Emitter))
 
@@ -141,15 +141,14 @@ end
 
 --[[
 	Picks the least-loaded workers for a new emitter: ceil(MaxParticles / PARTICLES_PER_WORKER) of
-	them, at most the whole pool. Returns them in slot order and the capacity each one takes.
+	them, at most the whole pool. Returns them in slot order.
 
 	@param maxParticles number
-	@return ({ number }, number)
+	@return { number }
 --]]
-local function assignWorkers(maxParticles: number): ({ number }, number)
+local function assignWorkers(maxParticles: number): { number }
 	local count = #workers
 	local share = math.clamp(math.ceil(maxParticles / Config.PARTICLES_PER_WORKER), 1, count)
-	local perWorker = math.ceil(maxParticles / share)
 
 	local order = table.create(count)
 	for w = 1, count do
@@ -166,9 +165,9 @@ local function assignWorkers(maxParticles: number): ({ number }, number)
 	for k = 1, share do
 		local w = order[k]
 		chosen[k] = w
-		workerLoad[w] += perWorker
+		workerLoad[w] += Distribution.capacity(maxParticles, k, share)
 	end
-	return chosen, perWorker
+	return chosen
 end
 
 --[[
@@ -222,13 +221,10 @@ local function flushEmits()
 		local targets = emitter._workers
 		local count = #targets
 		local cursor = emitter._emitCursor
-		local base = amount // count
-		local remainder = amount - base * count
+		local capacity = emitter._spec.MaxParticles
+		local finish = (cursor + math.min(amount, capacity)) % capacity
 		for slot = 1, count do
-			local share = base
-			if (slot - 1 - cursor) % count < remainder then
-				share += 1
-			end
+			local share = Distribution.burst(capacity, slot, count, cursor, finish)
 			if share > 0 then
 				local w = targets[slot]
 				local packet = packets[w]
@@ -240,7 +236,7 @@ local function flushEmits()
 				packet[#packet + 1] = share
 			end
 		end
-		emitter._emitCursor = (cursor + remainder) % count
+		emitter._emitCursor = finish
 	end
 	table.clear(pendingEmit)
 
@@ -363,7 +359,7 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 	local spec, prepared = Defaults.build(template, props, particleProps or {}, workspace.Gravity)
 	prepared.Parent = templates
 
-	local assigned, perWorker = assignWorkers(spec.MaxParticles)
+	local assigned = assignWorkers(spec.MaxParticles)
 
 	nextId += 1
 	local self = setmetatable({
@@ -373,7 +369,6 @@ function Particle3D.new(template: BasePart, emitterProps: EmitterProps?, particl
 		_template = prepared,
 		_destroyed = false,
 		_workers = assigned,
-		_perWorker = perWorker,
 		_emitCursor = 0,
 	}, Emitter)
 
@@ -599,8 +594,8 @@ function Emitter.Destroy(self: Emitter)
 	pendingEmit[self.Id] = nil
 	pendingMove[self.Id] = nil
 	postEmitter(self, "Unregister", self.Id)
-	for _, w in self._workers do
-		workerLoad[w] -= self._perWorker
+	for slot, w in self._workers do
+		workerLoad[w] -= Distribution.capacity(self._spec.MaxParticles, slot, #self._workers)
 	end
 
 	-- Workers may still clone from the template until they handle Unregister.

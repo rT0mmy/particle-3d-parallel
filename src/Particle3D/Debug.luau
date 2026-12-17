@@ -50,7 +50,8 @@ local api: any = nil
 local gizmosWereEnabled = false
 
 const state: { [string]: any } = {}
-const emitterStates: { [number]: { enabled: any, rate: any, burst: any } } = {}
+type EmitterControls = { enabled: any, rate: any, burst: any, lastEnabled: boolean?, lastRate: number? }
+const emitterStates: { [number]: EmitterControls } = {}
 const aliveHistory: { number } = table.create(HISTORY, 0)
 const simHistory: { number } = table.create(HISTORY, 0)
 local lastProbeFlags = ""
@@ -253,11 +254,20 @@ local function panel()
 	Iris.End()
 
 	Iris.SeparatorText({ "Tuning" })
+	-- Pull external changes first, including changes made while the panel was closed.
+	local tuning = api.GetTuning()
+	if tuning.LodScale ~= state.lastLodScale then
+		state.lodScale:set(tuning.LodScale)
+	end
+	if tuning.MinScreenMovement ~= state.lastMinPixels then
+		state.minPixels:set(tuning.MinScreenMovement)
+	end
 	Iris.SliderNum({ "LOD scale (x)", 0.25, 0.25, 20 } :: { any }, { number = state.lodScale })
 	Iris.SliderNum({ "Min screen move (px)", 0.1, 0, 16 } :: { any }, { number = state.minPixels })
-	local tuning = api.GetTuning()
-	if tuning.LodScale ~= state.lodScale:get() or tuning.MinScreenMovement ~= state.minPixels:get() then
-		api.SetTuning({ LodScale = state.lodScale:get(), MinScreenMovement = state.minPixels:get() })
+	state.lastLodScale = state.lodScale:get()
+	state.lastMinPixels = state.minPixels:get()
+	if tuning.LodScale ~= state.lastLodScale or tuning.MinScreenMovement ~= state.lastMinPixels then
+		api.SetTuning({ LodScale = state.lastLodScale, MinScreenMovement = state.lastMinPixels })
 	end
 
 	Iris.SeparatorText({ "Gizmos" })
@@ -271,6 +281,7 @@ local function panel()
 
 	Iris.SeparatorText({ "Emitters" })
 	for id, emitter in api._internal.emitters do
+		Iris.PushId(`Emitter{id}`)
 		local spec = emitter:GetSpec()
 		local entry = emitterStates[id]
 		if not entry then
@@ -282,7 +293,12 @@ local function panel()
 			emitterStates[id] = entry
 		end
 
-		Iris.PushId(`Emitter{id}`)
+		if spec.Enabled ~= entry.lastEnabled then
+			entry.enabled:set(spec.Enabled)
+		end
+		if spec.Rate ~= entry.lastRate then
+			entry.rate:set(spec.Rate)
+		end
 		Iris.Tree({ `Emitter #{id}` })
 		Iris.Checkbox({ "Enabled" }, { isChecked = entry.enabled })
 		Iris.SliderNum({ "Rate", 1, 0, 2000 } :: { any }, { number = entry.rate })
@@ -294,8 +310,10 @@ local function panel()
 		Iris.End()
 		Iris.PopId()
 
-		if entry.enabled:get() ~= spec.Enabled or entry.rate:get() ~= spec.Rate then
-			emitter:Update({ Enabled = entry.enabled:get(), Rate = entry.rate:get() })
+		entry.lastEnabled = entry.enabled:get()
+		entry.lastRate = entry.rate:get()
+		if entry.lastEnabled ~= spec.Enabled or entry.lastRate ~= spec.Rate then
+			emitter:Update({ Enabled = entry.lastEnabled, Rate = entry.lastRate })
 		end
 	end
 	for id in emitterStates do
